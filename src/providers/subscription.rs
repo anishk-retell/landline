@@ -29,7 +29,7 @@ pub struct Bridge {
 
 pub trait Subscription {
     fn configure(&self, cmd: &mut Command, selection: &Selection, bridge: Option<&Bridge>);
-    fn cli_event(&self, output: &mut Output<'_>, event: &Value);
+    fn cli_event(&self, output: &mut Output<'_>, event: &Value) -> Result<()>;
     fn sign_in_hint(&self) -> &'static str;
 }
 
@@ -86,9 +86,7 @@ pub async fn ask(
     let hint = provider.sign_in_hint();
     // Use stdin for the full transcript. It may exceed the OS argument limit.
     let input = prompts::subscription(system, snapshot, agent.is_some());
-    let mut child = command
-        .current_dir(dir.path())
-        .spawn()
+    let mut child = crate::process::spawn(command.current_dir(dir.path()))
         .with_context(|| format!("Could not start {program}. {hint}"))?;
     let _group = ProcessGroup(Pid::from_raw(
         child.id().context("CLI already exited")? as i32
@@ -118,17 +116,20 @@ pub async fn ask(
         while let Some(line) = lines.next_line().await? {
             let mut output = stream.lock().unwrap();
             match serde_json::from_str::<Value>(&line) {
-                Ok(value) => provider.cli_event(&mut output, &value),
+                Ok(value) => provider.cli_event(&mut output, &value)?,
                 Err(_) if !line.trim().is_empty() => output.error = Some(line),
                 _ => {}
             }
         }
-        Ok::<_, std::io::Error>(())
+        Ok::<_, anyhow::Error>(())
     };
-    let (sent, read_result, errors, status) = tokio::select! {
+    // A failed journal append must stop the CLI, even if it is still
+    // producing output or waiting for a tool.
+    let wait = async { Ok::<_, anyhow::Error>(tokio::join!(send, errors, child.wait())) };
+    let ((), (sent, errors, status)) = tokio::select! {
         // If both channels are ready, collect the preceding text first.
         biased;
-        result = async { tokio::join!(send, read, errors, child.wait()) } => result,
+        result = async { tokio::try_join!(read, wait) } => result?,
         // A silent turn ends the ephemeral CLI here. Returning drops the process
         // group before the CLI can request a follow-up completion.
         result = mcp::serve(&listener, agent, pending_text) => {
@@ -136,7 +137,6 @@ pub async fn ask(
         }
     };
     let status = status?;
-    read_result?;
     let output = stream.into_inner().unwrap();
     let errors = errors?;
     let no_answer = !output.recorded && output.reply.text.is_empty();
@@ -166,6 +166,19 @@ pub struct Output<'a> {
 }
 
 impl Output<'_> {
+    // A CLI may stay alive after a complete message. Publish it now so a
+    // peer can respond and later messages cannot overtake it during teardown.
+    // Normal chats and summary requests still return their final answer.
+    pub(super) fn complete_message(&mut self) -> Result<()> {
+        if let Some(agent) = self.reply.recipient
+            && agent.participant.is_some()
+            && !self.reply.text.trim().is_empty()
+        {
+            agent.record_text(self.take_pending())?;
+        }
+        Ok(())
+    }
+
     fn take_pending(&mut self) -> String {
         let text = std::mem::take(&mut self.reply.text);
         self.recorded |= !text.trim().is_empty();

@@ -20,6 +20,19 @@ pub enum ChatKind {
     Group,
 }
 
+// Agent invitations describe a desired participant. Only the controller can
+// resolve an account and commit a handle against the current roster.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invitation {
+    pub model: String,
+    pub provider: Option<ProviderId>,
+    #[serde(alias = "effort")]
+    pub reasoning_effort: Option<Effort>,
+    pub role: Option<String>,
+    pub name: Option<String>,
+}
+
 // The handle is unique and immutable within the session. Store the connection
 // method but never serialize the live selection, its key, or role instructions.
 #[derive(Clone, Serialize, Deserialize)]
@@ -83,7 +96,10 @@ pub fn validate_name(name: &str, roster: &[Participant]) -> Result<()> {
     Ok(())
 }
 
-pub fn suggested_name(roster: &[Participant]) -> String {
+pub fn invitation_name(roster: &[Participant], requested: Option<&str>) -> String {
+    if let Some(name) = requested.map(str::trim) {
+        return name.strip_prefix('@').unwrap_or(name).to_owned();
+    }
     const NAMES: &[&str] = &[
         "Pip", "Mochi", "Pickle", "Fig", "Waffle", "Nimbus", "Pepper", "Orbit", "Sprout", "Tofu",
         "Pixel", "Juniper", "Toast", "Pesto", "Miso", "Cricket",

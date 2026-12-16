@@ -4,6 +4,7 @@ mod config;
 mod context;
 mod controller;
 mod group;
+mod process;
 mod prompts;
 mod providers;
 mod roles;

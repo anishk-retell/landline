@@ -4,15 +4,18 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use tokio::{sync::mpsc::UnboundedSender, task::JoinHandle};
+use tokio::{
+    sync::{mpsc::UnboundedSender, oneshot},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 use crate::{
     config::Config,
     context::Instructions,
-    group::Participant,
+    group::{Invitation, Participant},
     prompts, providers,
-    roles::{Profile, Role},
+    roles::{self, Profile, Role},
     session::{AssistantMessage, History, Message, Snapshot},
     tools::Shells,
 };
@@ -27,10 +30,29 @@ pub struct Environment {
     pub http: reqwest::Client,
 }
 
+pub struct GroupTurn {
+    pub trigger: Arc<Message>,
+    pub providers: Vec<providers::ProviderId>,
+}
+
 pub enum Event {
-    Message(Arc<Message>),
-    Delta(String),
-    Activity(String),
+    Message {
+        message: Arc<Message>,
+        roster_len: usize,
+    },
+    AddParticipant {
+        inviter: String,
+        invitation: Invitation,
+        response: oneshot::Sender<Result<Participant>>,
+    },
+    Delta {
+        participant: Option<String>,
+        text: String,
+    },
+    Activity {
+        participant: Option<String>,
+        text: String,
+    },
     Compacting,
     Compacted(Result<usize>),
 }
@@ -126,9 +148,29 @@ impl Agent {
         self.history.lock().unwrap().add_participant(person)
     }
 
-    pub fn load_profile(&mut self, profile: Option<&Profile>) -> Result<()> {
-        self.role = profile
-            .map(|profile| Role::load(&self.env.root, profile.id()).map(Arc::new))
+    pub async fn invite(&self, invitation: Invitation) -> Result<Participant> {
+        let inviter = self
+            .participant
+            .clone()
+            .context("Only available in group chats")?;
+        let (response, result) = oneshot::channel();
+        self.emit(Event::AddParticipant {
+            inviter,
+            invitation,
+            response,
+        });
+        result
+            .await
+            .context("The group closed during the invitation")?
+    }
+
+    pub fn load_role(&mut self, id: Option<&str>) -> Result<()> {
+        self.role = id
+            .map(|id| {
+                Role::load(&self.env.root, id)
+                    .with_context(|| format!("Could not load role {id}"))
+                    .map(Arc::new)
+            })
             .transpose()?;
         Ok(())
     }
@@ -186,17 +228,28 @@ impl Agent {
     }
 
     pub fn activity(&self, text: &str) {
-        self.emit(Event::Activity(text.to_owned()));
+        self.emit(Event::Activity {
+            participant: self.participant.clone(),
+            text: text.to_owned(),
+        });
     }
 
     pub fn delta(&self, text: &str) {
-        self.emit(Event::Delta(text.to_owned()));
+        self.emit(Event::Delta {
+            participant: self.participant.clone(),
+            text: text.to_owned(),
+        });
     }
 
     pub fn record(&self, message: Message) -> Result<Arc<Message>> {
         let message = self.append(message)?;
         self.compact(false);
         Ok(message)
+    }
+
+    pub fn record_text(&self, text: String) -> Result<()> {
+        self.record(Message::Assistant(self.assistant_message(text)))?;
+        Ok(())
     }
 
     pub fn post(&self, text: &str) -> Result<()> {
@@ -206,11 +259,14 @@ impl Agent {
     }
 
     fn append(&self, message: Message) -> Result<Arc<Message>> {
-        // Keep publication and the journal in the same order when a user
-        // posts during a group turn.
+        // Concurrent turns and human posts share this one commit point.
+        // Publish under the same lock so the TUI sees journal order.
         let mut history = self.history.lock().unwrap();
         let message = history.append(message)?;
-        self.emit(Event::Message(message.clone()));
+        self.emit(Event::Message {
+            message: message.clone(),
+            roster_len: history.participants().len(),
+        });
         Ok(message)
     }
 
@@ -296,8 +352,7 @@ impl Agent {
         Some(context)
     }
 
-    pub async fn run(mut self, trigger: Option<Arc<Message>>) -> Result<()> {
-        self.trigger = trigger;
+    pub async fn run(mut self, turn: Option<GroupTurn>) -> Result<()> {
         let mut system =
             prompts::system(&self.env.cwd, &self.env.instructions, self.role.as_deref());
         self.activity("Thinking");
@@ -311,8 +366,11 @@ impl Agent {
             }
             history.snapshot(&self.participant)
         };
-        if let Some(trigger) = &self.trigger {
-            prompts::focus(&mut context, trigger);
+        if let Some(turn) = turn {
+            let roles = roles::discover(&self.env.root).unwrap_or_default();
+            prompts::invitation_options(&mut system, &turn.providers, &roles.profiles);
+            prompts::focus(&mut context, &turn.trigger);
+            self.trigger = Some(turn.trigger);
         }
         let turn =
             providers::ask(&self.env, &self.selection, &system, &context, Some(&self)).await?;
@@ -321,7 +379,7 @@ impl Agent {
                 !text.trim().is_empty(),
                 "The provider returned an empty answer"
             );
-            self.record(Message::Assistant(self.assistant_message(text)))?;
+            self.record_text(text)?;
         }
         Ok(())
     }

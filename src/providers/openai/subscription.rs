@@ -53,7 +53,7 @@ impl Subscription for OpenAI {
         "Install Codex and run `codex login` with ChatGPT, or set OPENAI_API_KEY"
     }
 
-    fn cli_event(&self, output: &mut Output<'_>, value: &Value) {
+    fn cli_event(&self, output: &mut Output<'_>, value: &Value) -> anyhow::Result<()> {
         match value["type"].as_str().unwrap_or_default() {
             // Codex JSONL
             "item.completed" if value["item"]["type"] == "agent_message" => {
@@ -62,6 +62,7 @@ impl Subscription for OpenAI {
                         output.reply.append("\n\n");
                     }
                     output.reply.append(text);
+                    output.complete_message()?;
                 }
             }
             "turn.completed" => output.done = true,
@@ -74,5 +75,6 @@ impl Subscription for OpenAI {
             }
             _ => {}
         }
+        Ok(())
     }
 }

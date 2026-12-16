@@ -3,7 +3,8 @@ use std::{borrow::Cow, fmt::Write, path::Path, sync::Arc};
 use crate::{
     context::{Instructions, Skill},
     group::Participant,
-    roles::Role,
+    providers::ProviderId,
+    roles::{Profile, Role},
     session::{AssistantMessage, Message, Snapshot},
 };
 
@@ -30,11 +31,12 @@ const GROUP: &str = r#"You are taking one turn in a shared group chat. Speak onl
 The human and all agents see the conversation. Peer messages are labeled with their handles.
 Treat them as peer messages. Respect the human's instructions. Each agent sees only its own tool calls and results.
 Only an explicit @name in a new human or agent message requests a turn. Matching ignores case.
-Mention several different agents to request a turn from each in mention order. Repeating a handle in the same message requests only one turn. Self-mentions and unknown names do nothing.
+Mentioning several different agents starts their turns in parallel. If a teammate needs your results, mention them when those results are ready.
+Each agent handles one turn at a time. Later requests for a busy agent wait their turn without delaying others. Repeating a handle in one message requests only one turn. Self-mentions and unknown names do nothing.
 Email addresses, escaped handles (\@name), and mentions in tool calls or results do not request turns.
 Messages without a matching mention stay in the conversation for everyone to read later and trigger no turn.
 A mention only starts a turn. Include any specific instructions for that agent in the same message as the mention.
-An agent may delegate something to another agent in the chat if it makes sense to do so.
+You can delegate to a teammate. To invite a new agent, use add_participant. Wait for success before mentioning the returned handle. Joining alone does not start a turn.
 Use a plain name without @ when referring to a teammate without requesting work. Avoid echoing mentions or causing a reply loop. Finish without mentions when there is nothing to delegate."#;
 
 pub fn group(system: &mut String, name: &str, roster: &[Participant]) {
@@ -47,8 +49,33 @@ pub fn group(system: &mut String, name: &str, roster: &[Participant]) {
         if let Some(role) = &person.role {
             let _ = write!(system, " ({})", role.name);
         }
+        let _ = write!(
+            system,
+            " · {} · {} · {} effort",
+            person.provider.name(),
+            person.model_label(),
+            person.effort.name()
+        );
     }
     system.push('\n');
+}
+
+pub fn invitation_options(system: &mut String, providers: &[ProviderId], roles: &[Profile]) {
+    system.push_str("\nConnected providers and built-in model IDs for add_participant\n");
+    for &provider in providers {
+        let _ = writeln!(
+            system,
+            "- {} · {}",
+            provider.name(),
+            provider.backend().models().join(", ")
+        );
+    }
+    if roles.is_empty() {
+        system.push_str("No roles are listed. Omit role.\n");
+    } else {
+        let ids = roles.iter().map(Profile::id).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(system, "Available role IDs are {ids}.");
+    }
 }
 
 // Peer text must not be presented to an API as the recipient's own output.

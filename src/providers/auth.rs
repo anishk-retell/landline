@@ -213,10 +213,13 @@ fn status_command(config: &Config, provider: ProviderId) -> Command {
 }
 
 async fn check_status(mut cmd: Command, provider: ProviderId) -> Result<bool> {
-    let result = tokio::time::timeout(Duration::from_secs(10), cmd.output())
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = crate::process::spawn(&mut cmd)
+        .with_context(|| format!("Cannot start the {} CLI", provider.name()))?;
+    let result = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
         .await
         .context("Sign-in check timed out")?
-        .with_context(|| format!("Cannot start the {} CLI", provider.name()))?;
+        .with_context(|| format!("Checking {} sign-in", provider.name()))?;
     if !result.status.success() {
         return Ok(false);
     }

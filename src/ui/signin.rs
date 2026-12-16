@@ -125,10 +125,11 @@ async fn interactive_login(
         LeaveAlternateScreen
     )?;
     let result = async {
-        let mut login = providers::login_command(config, provider);
+        let mut login = crate::process::spawn(&mut providers::login_command(config, provider))
+            .context("Unable to launch sign-in")?;
         tokio::select! {
-            status = login.status() => {
-                let status = status.context("Unable to launch sign-in")?;
+            status = login.wait() => {
+                let status = status.context("Waiting for sign-in")?;
                 ensure!(status.success(), "{} sign-in ended with {status}", provider.name());
                 Ok(())
             }

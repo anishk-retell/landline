@@ -41,7 +41,7 @@ pub struct Catalog {
     pub warnings: Vec<String>,
 }
 
-fn normalize(name: &str) -> Result<String> {
+pub fn normalize(name: &str) -> Result<String> {
     ensure!(
         !name.contains(['/', '\\']) && !name.contains(char::is_control),
         "Use a single-line role name without path separators"

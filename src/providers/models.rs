@@ -188,10 +188,12 @@ impl Models {
         &self,
         accounts: &Accounts,
         current: ProviderId,
+        provider: Option<ProviderId>,
         model: &str,
         effort: Effort,
     ) -> Result<Selection> {
-        let provider = ProviderId::for_model(model)
+        let provider = provider
+            .or_else(|| ProviderId::for_model(model))
             .or_else(|| ProviderId::all().find(|&id| self.get(id).model == model))
             .unwrap_or(current);
         let auth = accounts.model_auth(provider, false)?;

@@ -42,7 +42,7 @@ impl Subscription for Claude {
         "Install Claude Code and run `claude auth login`, or set ANTHROPIC_API_KEY"
     }
 
-    fn cli_event(&self, output: &mut Output<'_>, value: &Value) {
+    fn cli_event(&self, output: &mut Output<'_>, value: &Value) -> anyhow::Result<()> {
         match value["type"].as_str().unwrap_or_default() {
             // Claude Code stream-json
             "stream_event" => {
@@ -69,8 +69,12 @@ impl Subscription for Claude {
                         output.reply.text = text.to_owned();
                     }
                 }
+                if !output.failed {
+                    output.complete_message()?;
+                }
             }
             _ => {}
         }
+        Ok(())
     }
 }

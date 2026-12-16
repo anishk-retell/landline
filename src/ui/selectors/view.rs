@@ -1,7 +1,7 @@
 use ratatui::prelude::*;
 use unicode_width::UnicodeWidthStr;
 
-use super::{ModelDraft, Page, Selector, model_label};
+use super::{ModelDraft, Page, Selector, draft_name, model_label};
 use crate::{
     providers::{Auth, Effort},
     roles::Role,
@@ -302,17 +302,12 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
             draft,
             profile,
             value,
-            suggestion,
         } => {
-            let empty = value.is_empty();
-            let name = if empty {
-                suggestion
-            } else {
-                value.strip_prefix('@').unwrap_or(value)
-            };
+            let empty = value.trim().is_empty();
+            let name = draft_name(app, value);
             lines.push(Line::from(vec![
                 "❯ @".fg(ACCENT),
-                fit_tail(name, columns.saturating_sub(4))
+                fit_tail(&name, columns.saturating_sub(4))
                     .fg(if empty { MUTED } else { TEXT })
                     .bold(),
                 "▏".fg(ACCENT),

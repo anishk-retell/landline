@@ -38,14 +38,15 @@ impl Drop for Shell {
 
 impl Shell {
     fn spawn(dir: &Path) -> Result<Self> {
-        let child = Command::new("/bin/sh")
+        let mut command = Command::new("/bin/sh");
+        command
             .current_dir(dir)
             .process_group(0)
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        let child = crate::process::spawn(&mut command)
             .with_context(|| format!("Starting a shell in {}", dir.display()))?;
         let group = Pid::from_raw(child.id().context("Shell exited during startup")? as i32);
         Ok(Self { child, group })

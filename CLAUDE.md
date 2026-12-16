@@ -9,6 +9,7 @@ Backward compatibility with older on-disk formats is optional. Skip migrations a
 | Area | Owner | Responsibility |
 | --- | --- | --- |
 | Startup | `src/main.rs` | Parse flags, open or resume a session, build the environment, and restore the terminal on exit. |
+| Child processes | `src/process.rs` | Launch every child through `process::spawn` so concurrent macOS launches cannot inherit another agent's pipes. Keep all I/O and waiting outside the launch lock. |
 | Terminal | `src/ui/` | Handle keys, drafts, overlays, terminal handoff for sign-in, and rendering. Send user actions to the controller. |
 | Session orchestration | `src/controller.rs` | Start and interrupt turns, run explicit skills, track partial replies, coordinate compaction, and apply model selections. |
 | Group chats | `src/group.rs` and `src/controller/group.rs` | Keep participant metadata and mention parsing in `group.rs`. The controller owns the roster, live agents, pending requests and cancellation. Render group controls in `src/ui/group.rs`. |
@@ -17,7 +18,7 @@ Backward compatibility with older on-disk formats is optional. Skip migrations a
 | Cross-session state | `src/state.rs` | Own `~/.landline/state.sqlite3` and its single `kv` table with a unique text primary key and a text value. Store only `last_model_used_<provider>` for now. |
 | Instructions and prompts | `src/context.rs`, `src/prompts.rs` | Use `context.rs` for instruction and skill discovery. Keep model-facing prompts in `prompts.rs`, except for tool descriptions. |
 
-Keep Ratatui and Crossterm out of session and provider logic. Render the controller's partial reply directly. UI notices stay local. Only the agent and session layer decide what enters the journal or future model context.
+Keep Ratatui and Crossterm out of session and provider logic. Render each turn's partial reply independently. UI notices stay local. Only the agent and session layer decide what enters the journal or future model context.
 
 ## Providers and model selection
 
@@ -32,9 +33,10 @@ Keep Ratatui and Crossterm out of session and provider logic. Render the control
 ## Group chats
 
 - `lln gc` starts an empty group. Persist the chat kind and participant records in the session journal. Keep actual credentials, role contents, shell handles and the live queue out of participant metadata.
-- Use the shared mention parser for completion, highlighting and scheduling. Only newly committed human and agent messages can enqueue turns. Deduplicate by handle within each message, ignore self-mentions and run queued requests one at a time in mention order. Never schedule from tools, notices, interrupted partials, summaries or replayed history.
-- The local transcript includes every speaker and tool. Apply visibility checks in `History` for snapshots, context refreshes and compaction. A participant sees all public dialogue and only its own tools. Keep separate shell handles, summary jobs and saved summary boundaries for each participant. Label peer messages in the incoming context.
-- `/add_participant` is group-only. Reuse the normal model, effort and role selectors, then confirm the name before registering the participant. Keep the model picker default separate from existing participants. Esc stops the active group turn and clears pending requests.
+- Use the shared mention parser for completion, highlighting and scheduling. Only newly committed human and agent messages can enqueue turns. Deduplicate by handle within each message and ignore self-mentions. Run distinct participants concurrently. Each participant handles its own requests one at a time in arrival order. A busy participant or a pending sign-in check must never block other participants. Never schedule from tools, notices, interrupted partials, summaries or replayed history.
+- The local transcript includes every speaker and tool in journal order. Append each message or tool result and publish its event under the same shared history lock. Never buffer a whole turn before publishing. Apply visibility checks in `History` for snapshots, context refreshes and compaction. A participant sees all public dialogue and only its own tools. Keep separate shell handles, summary jobs and saved summary boundaries for each participant. Label peer messages in the incoming context.
+- `/add_participant` is group-only. Reuse the normal model, effort and role selectors, then confirm the name before registering the participant. Keep the model picker default separate from existing participants. Esc stops all active group turns and clears pending requests.
+- The `add_participant` tool is available only to group members. Filter both API and MCP discovery and dispatch through the same scoped tool list. Route invitations through the controller and the same registration path as the picker. Resolve credentials there, leave picker defaults unchanged and wait for a new mention before starting the invitee.
 
 ## Roles
 

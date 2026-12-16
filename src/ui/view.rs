@@ -91,7 +91,12 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
     if area.height > 1 {
         let mut rule = area.y + 1;
         if let Some(group) = chat {
-            group::roster_line(frame, Rect::new(area.x, rule, area.width, 1), group);
+            group::roster_line(
+                frame,
+                Rect::new(area.x, rule, area.width, 1),
+                group,
+                app.controller.turns(),
+            );
             rule += 1;
         }
         frame.render_widget(
@@ -163,36 +168,39 @@ fn landing(frame: &mut Frame, area: Rect, app: &App) {
 
 fn status(frame: &mut Frame, area: Rect, app: &App) {
     let mut spans = Vec::new();
-    if app.controller.running() {
-        let elapsed = app.started.elapsed();
+    let turns = app.controller.turns();
+    if app.send_blocked {
+        let message = if app.controller.compaction() == Some(CompactionMode::Sync) {
+            Some("Wait for the summary or press Esc to cancel")
+        } else if app.controller.running() {
+            Some("Wait for this turn or press Esc to stop it")
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            frame.render_widget(Line::from(format!("  {message}")).fg(GOLD), area);
+            return;
+        }
+    }
+    let queued = app
+        .controller
+        .group()
+        .map_or(0, |group| group.pending().len());
+    if let Some(first) = turns.first() {
+        let elapsed = first.started.elapsed();
         let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let symbol = spinner[(elapsed.as_millis() / 90) as usize % spinner.len()];
         spans.push(format!(" {symbol}  ").fg(ACCENT));
         if let Some(chat) = app.controller.group() {
-            if let Some(name) = chat.active() {
-                spans.push(
-                    format!("@{name}  ")
-                        .fg(group::color(chat.roster(), name))
-                        .bold(),
-                );
-            }
-            if let Some(next) = chat.pending().next() {
-                let count = chat.pending().len();
-                let more = if count > 1 {
-                    format!(" +{}", count - 1)
-                } else {
-                    String::new()
-                };
-                spans.push(format!("Next @{next}{more}   ").fg(MUTED));
-            }
-        }
-        let action = if !app.controller.partial().text.is_empty() && app.activity == "Thinking" {
-            "Replying"
+            let width = usize::from(area.width).saturating_sub(4 + if queued > 0 { 12 } else { 0 });
+            spans.extend(group::activity(chat, turns, width));
         } else {
-            app.activity.as_str()
-        };
-        spans.push(action.fg(TEXT));
-        spans.push(format!("   {}s", elapsed.as_secs()).fg(MUTED));
+            spans.push(first.activity.as_str().fg(TEXT));
+            spans.push(format!("   {}s", elapsed.as_secs()).fg(MUTED));
+        }
+    }
+    if queued > 0 {
+        spans.push(format!("  {queued} queued").fg(GOLD));
     }
     if app.awake.active() {
         spans.push("   ☼ Awake".fg(GOLD));
@@ -246,10 +254,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ])
     .areas(area);
     header(frame, top, app);
-    let empty = app.transcript.messages.is_empty() && app.controller.partial().text.is_empty();
+    let empty = app.transcript.messages.is_empty()
+        && app
+            .controller
+            .turns()
+            .iter()
+            .all(|turn| turn.partial.text.is_empty());
     if !empty {
         app.transcript
-            .draw(frame, history, app.controller.partial(), roster);
+            .draw(frame, history, app.controller.turns(), roster);
     }
     let menu = group::palette(frame, history, app).or_else(|| palette(frame, history, app));
     if empty && menu.is_none() {
@@ -266,6 +279,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     {
         composer = composer.title(group::composer_title(
             chat,
+            app.controller.turns(),
             &app.editor.text,
             compose.width as usize - 2,
         ));
@@ -335,6 +349,7 @@ fn footer(frame: &mut Frame, area: Rect, app: &App, busy: bool) {
         area.width.saturating_sub(end.width() as u16 + 1),
         [
             Some(action),
+            (group && app.controller.running()).then_some(("Enter", "post")),
             group.then_some(("@", "mention")),
             Some(("Ctrl+J", "newline")),
             Some((
@@ -417,9 +432,13 @@ const SHORTCUTS: &[(&str, &str)] = &[
 fn modal(frame: &mut Frame, area: Rect, app: &mut App) {
     match app.overlay.as_ref().unwrap() {
         Overlay::Selector(selector) => selectors::draw(frame, area, app, selector),
-        Overlay::Members { selected } => {
-            group::members(frame, area, app.controller.group().unwrap(), *selected)
-        }
+        Overlay::Members { selected } => group::members(
+            frame,
+            area,
+            app.controller.group().unwrap(),
+            app.controller.turns(),
+            *selected,
+        ),
         Overlay::Help(offset) => {
             // Allow a complete shortcuts list on a 24-row terminal, but
             // leave the bottom margin for live activity during a turn.

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use ratatui::prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
@@ -6,6 +6,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{group, theme::*};
 use crate::{
+    controller::RunningTurn,
     group::Participant,
     session::{AssistantMessage, Message},
     tools,
@@ -20,8 +21,7 @@ pub struct Transcript {
     width: usize,
     members: usize,
     cached: usize,
-    committed_rows: usize,
-    reply: ReplyLayout,
+    streams: BTreeMap<u64, LiveReply>,
     last_height: usize,
     lines: Vec<Line<'static>>,
 }
@@ -45,52 +45,65 @@ impl Transcript {
         self.scroll = 0;
     }
 
-    pub fn clear_partial(&mut self) {
-        // A group turn can end silently and the next one start while a
-        // dialog is open, without a message or a redraw in between.
-        self.lines.truncate(self.committed_rows);
-        self.reply = ReplyLayout::default();
-    }
-
     pub fn draw(
         &mut self,
         frame: &mut Frame,
         area: Rect,
-        partial: &AssistantMessage,
+        turns: &[RunningTurn],
         roster: &[Participant],
     ) {
         let width = usize::from(area.width.saturating_sub(3)).max(2);
         if self.width != width || self.members != roster.len() {
             self.width = width;
             self.members = roster.len();
-            self.committed_rows = 0;
-            self.clear_partial();
+            self.lines.clear();
+            self.streams.clear();
             self.cached = 0;
             self.last_height = 0;
         }
-        if self.cached != self.messages.len() || partial.text.len() < self.reply.rendered {
-            self.clear_partial();
-            for message in &self.messages[self.cached..] {
-                render(&mut self.lines, message, width, self.expanded, roster);
-            }
-            self.cached = self.messages.len();
-            self.committed_rows = self.lines.len();
+        for message in &self.messages[self.cached..] {
+            render(&mut self.lines, message, width, self.expanded, roster);
         }
-        self.reply.append(&mut self.lines, partial, width, roster);
+        self.cached = self.messages.len();
+
+        // Temporary previews follow the journal in first-token order. When a
+        // message commits, only its own preview disappears. Keep each layout
+        // independent so a busy peer never forces a full reflow.
+        let streaming = turns.iter().filter(|turn| !turn.partial.text.is_empty());
+        self.streams
+            .retain(|&id, _| streaming.clone().any(|turn| turn.stream_id == id));
+        for turn in streaming {
+            let reply = self.streams.entry(turn.stream_id).or_default();
+            reply
+                .layout
+                .append(&mut reply.lines, &turn.partial, width, roster);
+        }
+        let gap = (!self.streams.is_empty() && needs_gap(&self.lines)).then(Line::default);
+        let height = self.lines.len()
+            + usize::from(gap.is_some())
+            + self
+                .streams
+                .values()
+                .map(|reply| reply.lines.len())
+                .sum::<usize>();
         // While reading an older page, keep it anchored as more text arrives.
         if self.scroll > 0 && self.last_height > 0 {
             self.scroll = self
                 .scroll
-                .saturating_add(self.lines.len())
+                .saturating_add(height)
                 .saturating_sub(self.last_height);
         }
-        self.last_height = self.lines.len();
+        self.last_height = height;
         self.page = area.height as usize;
-        self.scroll = self.scroll.min(self.lines.len().saturating_sub(self.page));
-        let end = self.lines.len() - self.scroll;
+        self.scroll = self.scroll.min(height.saturating_sub(self.page));
+        let end = height - self.scroll;
         let start = end.saturating_sub(self.page);
-        // Rendering each line directly fills the row with its background.
-        for (row, line) in area.rows().zip(&self.lines[start..end]) {
+        let rows = self
+            .lines
+            .iter()
+            .chain(gap.iter())
+            .chain(self.streams.values().flat_map(|reply| &reply.lines));
+        for (row, line) in area.rows().zip(rows.skip(start)) {
             frame.render_widget(line, row);
         }
     }
@@ -149,7 +162,8 @@ fn render(
                     shell_command(lines, header, &tools::detail(call, None), width, false);
                 }
             } else {
-                let detail = tools::detail(call, Some(output));
+                // Failures already have their own error row below the call.
+                let detail = tools::detail(call, (!failed).then_some(output.as_str()));
                 if let Some(first) = detail.lines().next() {
                     let space = width.saturating_sub(header.width());
                     header.push_span(format!("  {}", fit(first, space)).fg(MUTED));
@@ -219,6 +233,12 @@ fn shell_command(
     }
 }
 
+#[derive(Default)]
+struct LiveReply {
+    layout: ReplyLayout,
+    lines: Vec<Line<'static>>,
+}
+
 // The controller only appends to a partial reply between message boundaries.
 // Keep the finished source lines and reflow just the last one as tokens arrive.
 #[derive(Default)]
@@ -263,8 +283,12 @@ impl ReplyLayout {
 }
 
 // Leave consecutive tools together, with one quiet row before the next speaker.
+fn needs_gap(lines: &[Line<'static>]) -> bool {
+    lines.last().is_some_and(|line| !line.spans.is_empty())
+}
+
 fn start_block(lines: &mut Vec<Line<'static>>) {
-    if lines.last().is_some_and(|line| !line.spans.is_empty()) {
+    if needs_gap(lines) {
         lines.push(Line::default());
     }
 }

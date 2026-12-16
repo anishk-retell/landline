@@ -68,7 +68,7 @@ pub async fn serve(
                 }
                 Some("ping") => response["result"] = json!({}),
                 Some("tools/list") => {
-                    let tools: Vec<_> = tools::definitions().iter().map(|tool| json!({
+                    let tools: Vec<_> = tools::definitions(agent).map(|tool| json!({
                         "name":tool.name, "description":tool.description, "inputSchema":tool.schema
                     })).collect();
                     response["result"] = json!({"tools":tools});

@@ -34,15 +34,13 @@ impl Awake {
                 ]);
                 cmd
             };
-            self.helper = Some(
-                command
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true)
-                    .spawn()
-                    .context("Starting the sleep inhibitor")?,
-            );
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            self.helper =
+                Some(crate::process::spawn(&mut command).context("Starting the sleep inhibitor")?);
         } else if let Some(helper) = &mut self.helper
             && let Some(status) = helper.try_wait()?
         {

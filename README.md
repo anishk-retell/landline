@@ -68,6 +68,19 @@ name to accept it, or type your own. Names start with a letter or digit and
 can contain letters, digits, underscores and hyphens, up to 24 characters.
 Each name identifies one participant for the life of the group.
 
+Agents can invite teammates with the group-only `add_participant` tool.
+For example, you can ask Pip to invite a reviewer.
+
+> @Pip invite Nova with gpt-5.4, high effort and the Code Reviewer role.
+> Ask Nova to review the diff.
+
+The agent chooses a `model` and can set `reasoning_effort`, an existing
+`role` and a `name`. By default, Landline uses the model's default effort,
+assigns no role and picks a free name. It uses a connected account and
+infers the provider from the model ID. The agent can specify `provider`
+for a custom model ID or `default`. A new member joins immediately and
+waits for a fresh @mention before taking a turn.
+
 Press **F3** to see the roster. Enter inserts the selected name into the
 draft and **A** invites another agent. Typing **@** anywhere in a message
 opens the mention menu. Use ↑ and ↓ to choose, Tab to complete, or Esc to
@@ -78,19 +91,27 @@ The composer shows who will reply, or **Post only** when nobody will.
 | Message | What happens |
 | --- | --- |
 | `We need a migration plan.` | Everyone can read the note later. Nobody takes a turn. |
-| `@Pip draft the plan. @Mochi review it.` | Pip goes first. Mochi sees Pip's reply before reviewing. |
+| `@Pip draft the plan. @Mochi check the risks.` | Pip and Mochi work in parallel. Either can reply first. |
 | `@Pip check the index, then @pip check the query.` | Pip takes one turn for the whole message. |
 
 Matching ignores case. Include instructions alongside each mention. Agents
-can delegate with the same syntax. Each new message queues one turn per
-distinct recipient in mention order. Self-mentions, unknown names, email
-addresses and tool output do not request turns. Use a plain name or escape
-the at sign as `\@Pip` when referring to someone without inviting a reply.
-You can keep posting while an agent works. Esc stops the active turn and
-clears the queue once any open menu is closed.
+can delegate with the same syntax. A message requests one turn per distinct
+recipient. If an agent is busy, it handles later requests in arrival order
+while other agents keep working. For a review that depends on a draft,
+ask Pip to mention Mochi when the draft is ready.
 
-The local transcript shows everyone's messages and tool calls. Each agent
-receives the shared messages, its own tool history, and its own summary.
+Self-mentions, unknown names, email addresses and tool output do not request
+turns. Use a plain name or escape the at sign as `\@Pip` when referring to
+someone without inviting a reply.
+
+You can keep posting while agents work. F3 shows each agent's activity and
+queued requests. Close any open menu, then press Esc to stop all active
+turns and clear pending requests.
+
+The transcript and saved history include everyone's completed messages and
+tool results in arrival order. In-progress replies stream separately below
+the transcript until they finish. Each agent receives the shared messages,
+its own tool history, and its own summary.
 Shell handles are separate. Participants share the project files and
 session workspace. Each role has its own `SOUL.md` and can use its role workspace.
 Manual `/compact` can make one summary request per participant. Automatic

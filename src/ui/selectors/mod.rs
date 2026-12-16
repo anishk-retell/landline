@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use zeroize::Zeroizing;
 
 use super::{App, Overlay, signin::Login};
-use crate::group::{suggested_name, validate_name};
+use crate::group::invitation_name;
 use crate::providers::{Auth, Effort, Models, ProviderId};
 use crate::roles::Profile;
 use roles::{Page, RolePicker};
@@ -39,12 +39,11 @@ impl ModelDraft {
     }
 
     fn apply(&self, app: &mut App, profile: Option<&Profile>) -> Result<()> {
-        if let Some(group) = app.controller.group() {
+        if app.controller.group().is_some() {
             app.overlay = Some(Overlay::Selector(Selector::Name {
                 draft: self.clone(),
                 profile: profile.cloned(),
                 value: String::new(),
-                suggestion: suggested_name(group.roster()),
             }));
             return Ok(());
         }
@@ -83,8 +82,14 @@ pub(super) enum Selector {
         draft: ModelDraft,
         profile: Option<Profile>,
         value: String,
-        suggestion: String,
     },
+}
+
+// An agent can take a suggested name while the picker is open. Render and
+// confirm against the current roster, preserving any explicit name.
+fn draft_name(app: &App, value: &str) -> String {
+    let roster = app.controller.group().unwrap().roster();
+    invitation_name(roster, (!value.trim().is_empty()).then_some(value))
 }
 
 fn model_label(model: &str) -> &str {
@@ -343,26 +348,17 @@ impl Selector {
                 draft,
                 profile,
                 value,
-                suggestion,
             } => {
                 if key.code == Enter {
-                    let entered = value.trim();
-                    let name = if entered.is_empty() {
-                        suggestion.as_str()
-                    } else {
-                        entered.strip_prefix('@').unwrap_or(entered)
-                    };
-                    let added = validate_name(name, app.controller.group().unwrap().roster())
-                        .and_then(|()| {
-                            app.controller.add_participant(
-                                name.to_owned(),
-                                draft.provider,
-                                draft.auth,
-                                &draft.model,
-                                draft.effort(),
-                                profile.clone(),
-                            )
-                        });
+                    let name = draft_name(app, value);
+                    let added = app.controller.add_participant(
+                        name.clone(),
+                        draft.provider,
+                        draft.auth,
+                        &draft.model,
+                        draft.effort(),
+                        profile.as_ref(),
+                    );
                     match added {
                         Ok(()) => {
                             app.status = if app.viewport.width < 60 {

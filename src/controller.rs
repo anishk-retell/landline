@@ -4,7 +4,7 @@ mod group;
 
 pub use group::Group;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use tokio::{
@@ -14,10 +14,10 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    agent::{Agent, Environment, Event},
+    agent::{Agent, Environment, Event, GroupTurn},
     config::Args,
     context::Invocation,
-    group::{ChatKind, Participant},
+    group::ChatKind,
     providers::{Accounts, Auth, Effort, Models, ProviderId, Selection, VerifiedKey},
     roles::{self, Catalog, Profile, Role},
     session::{AssistantMessage, History, Message},
@@ -41,10 +41,33 @@ pub enum Submission {
 
 pub enum Update {
     Message(Arc<Message>),
-    TurnStarted,
-    Activity(String),
     Compacted(Result<usize>),
     Notice(String),
+}
+
+// There is at most one live turn per participant (or one unnamed turn in
+// a normal chat). Only this turn's own events can change its partial reply.
+pub struct RunningTurn {
+    job: JoinHandle<Result<()>>,
+    stopping: bool,
+    pub started: Instant,
+    pub activity: String,
+    pub partial: AssistantMessage,
+    // Identifies a single streamed message, including multiple segments
+    // separated by tool calls during the same turn.
+    pub stream_id: u64,
+}
+
+impl RunningTurn {
+    fn find_mut<'a>(turns: &'a mut [Self], name: &Option<String>) -> Option<&'a mut Self> {
+        turns
+            .iter_mut()
+            .find(|turn| &turn.partial.participant == name)
+    }
+
+    pub fn is_for(&self, name: &str) -> bool {
+        self.partial.participant.as_deref() == Some(name)
+    }
 }
 
 pub struct Controller {
@@ -55,9 +78,9 @@ pub struct Controller {
     state: Option<State>,
     state_warning: Option<String>,
     events: UnboundedReceiver<Event>,
-    job: Option<JoinHandle<Result<()>>>,
+    turns: Vec<RunningTurn>,
+    next_stream: u64,
     compaction: Option<CompactionMode>,
-    partial: AssistantMessage,
 }
 
 impl Controller {
@@ -97,9 +120,9 @@ impl Controller {
             state,
             state_warning,
             events,
-            job: None,
+            turns: Vec::new(),
+            next_stream: 0,
             compaction: None,
-            partial: AssistantMessage::default(),
         })
     }
 
@@ -126,7 +149,7 @@ impl Controller {
         auth: Auth,
         model: &str,
         effort: Effort,
-        profile: Option<Profile>,
+        profile: Option<&Profile>,
     ) -> Result<()> {
         let group = self.group.as_mut().context(concat!(
             "Open a group chat with ",
@@ -134,8 +157,12 @@ impl Controller {
             " gc"
         ))?;
         let selection = Models::prepare(&self.accounts, provider, auth, model, effort)?;
-        let person = Participant::new(name, &selection, profile);
-        group.add(&self.agent, person, selection.clone())?;
+        group.add(
+            &self.agent,
+            name,
+            selection.clone(),
+            profile.map(Profile::id),
+        )?;
         // This is the starting point for the next picker. Existing members
         // retain their own independent selection.
         self.apply_selection(selection);
@@ -208,6 +235,7 @@ impl Controller {
         let selection = self.models.prepare_named(
             &self.accounts,
             self.agent.selection.provider,
+            None,
             model,
             effort,
         )?;
@@ -237,12 +265,12 @@ impl Controller {
         self.accounts.connect_subscription(provider);
     }
 
-    pub fn partial(&self) -> &AssistantMessage {
-        &self.partial
+    pub fn turns(&self) -> &[RunningTurn] {
+        &self.turns
     }
 
     pub fn running(&self) -> bool {
-        self.job.is_some() || self.group.as_ref().is_some_and(|g| g.pending().len() > 0)
+        !self.turns.is_empty() || self.group.as_ref().is_some_and(|g| g.pending().len() > 0)
     }
 
     pub fn compaction(&self) -> Option<CompactionMode> {
@@ -273,28 +301,37 @@ impl Controller {
 
     fn start(&mut self, agent: Agent, skills: Vec<Invocation>, trigger: Option<Arc<Message>>) {
         self.remember_model(&agent.selection);
-        self.partial = agent.assistant_message(String::new());
-        self.job = Some(tokio::spawn(async move {
+        let partial = agent.assistant_message(String::new());
+        let turn = trigger.map(|trigger| GroupTurn {
+            trigger,
+            providers: ProviderId::all()
+                .filter(|&id| self.accounts.available_auth(id, false).is_some())
+                .collect(),
+        });
+        let job = tokio::spawn(async move {
             for invocation in skills {
                 tools::explicit(&agent, invocation).await?;
             }
-            agent.run(trigger).await
-        }));
+            agent.run(turn).await
+        });
+        self.turns.push(RunningTurn {
+            job,
+            stopping: false,
+            started: Instant::now(),
+            activity: "Thinking".into(),
+            partial,
+            stream_id: 0,
+        });
     }
 
-    fn start_next(&mut self, updates: &mut Vec<Update>) {
-        let Some(group) = &mut self.group else { return };
-        while let Some(next) = group.next(&self.accounts) {
-            let ready = match next {
-                Ok(ready) => ready,
-                Err(error) => {
-                    updates.push(Update::Notice(format!("{error:#}")));
-                    continue;
-                }
-            };
-            self.start(ready.agent, ready.skills, Some(ready.trigger));
-            updates.push(Update::TurnStarted);
-            break;
+    fn start_ready(&mut self, updates: &mut Vec<Update>) {
+        while let Some(group) = &mut self.group
+            && let Some(next) = group.next(&self.accounts, &self.turns)
+        {
+            match next {
+                Ok(ready) => self.start(ready.agent, ready.skills, Some(ready.trigger)),
+                Err(error) => updates.push(Update::Notice(format!("{error:#}"))),
+            }
         }
     }
 
@@ -322,14 +359,19 @@ impl Controller {
         Ok(outcome)
     }
 
+    fn stop_turns(&mut self) {
+        if let Some(group) = &mut self.group {
+            group.cancel();
+        }
+        for turn in &mut self.turns {
+            turn.stopping = true;
+            turn.job.abort();
+        }
+    }
+
     pub fn interrupt(&mut self) {
         if self.running() {
-            if let Some(group) = &mut self.group {
-                group.cancel();
-            }
-            if let Some(job) = &self.job {
-                job.abort();
-            }
+            self.stop_turns();
         } else {
             for agent in self.agents() {
                 agent.cancel_compaction();
@@ -341,17 +383,55 @@ impl Controller {
     fn drain(&mut self, updates: &mut Vec<Update>) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Delta(text) => self.partial.text.push_str(&text),
-                Event::Message(message) => {
-                    if let Some(group) = &mut self.group {
-                        group.observe(&message);
+                Event::AddParticipant {
+                    inviter,
+                    invitation,
+                    response,
+                } => {
+                    if !response.is_closed() {
+                        let _ = response.send(self.invite(&inviter, invitation));
                     }
-                    if matches!(message.as_ref(), Message::Assistant(_)) {
-                        self.partial.text.clear();
+                }
+                Event::Delta { participant, text } => {
+                    if let Some(turn) = RunningTurn::find_mut(&mut self.turns, &participant) {
+                        if turn.partial.text.is_empty() {
+                            self.next_stream += 1;
+                            turn.stream_id = self.next_stream;
+                            turn.activity = "Replying".into();
+                        }
+                        turn.partial.text.push_str(&text);
+                    }
+                }
+                Event::Message {
+                    message,
+                    roster_len,
+                } => {
+                    if let Some(group) = &mut self.group {
+                        group.observe(&message, roster_len, &self.turns);
+                    }
+                    match message.as_ref() {
+                        Message::Assistant(answer) => {
+                            if let Some(turn) =
+                                RunningTurn::find_mut(&mut self.turns, &answer.participant)
+                            {
+                                turn.partial.text.clear();
+                            }
+                        }
+                        Message::Tool { participant, .. } => {
+                            if let Some(turn) = RunningTurn::find_mut(&mut self.turns, participant)
+                            {
+                                turn.activity = "Thinking".into();
+                            }
+                        }
+                        _ => {}
                     }
                     updates.push(Update::Message(message));
                 }
-                Event::Activity(text) => updates.push(Update::Activity(text)),
+                Event::Activity { participant, text } => {
+                    if let Some(turn) = RunningTurn::find_mut(&mut self.turns, &participant) {
+                        turn.activity = text.lines().next().unwrap_or_default().to_owned();
+                    }
+                }
                 Event::Compacting => {
                     self.compaction.get_or_insert(CompactionMode::Async);
                 }
@@ -365,32 +445,23 @@ impl Controller {
         }
     }
 
-    async fn finish(&mut self, updates: &mut Vec<Update>) {
-        let Some(job) = self.job.take() else { return };
-        let result = job.await;
-        // A completed turn may still have deltas queued ahead of its final message.
+    async fn finish(&mut self, index: usize, updates: &mut Vec<Update>) {
+        let result = (&mut self.turns[index].job).await;
+        // Route every last event before removing the participant or starting
+        // its next turn. Other participants keep streaming independently.
         self.drain(updates);
-        if let Some(group) = &mut self.group {
-            group.finish();
-        }
+        let turn = self.turns.remove(index);
         let error = match result {
-            Ok(Ok(())) => {
-                // A silent turn can end without a final assistant message.
-                self.partial.text.clear();
-                return;
-            }
+            Ok(Ok(())) => return,
             Ok(Err(e)) => format!("{e:#}"),
             Err(e) if e.is_cancelled() => "Turn interrupted".to_owned(),
             Err(e) => format!("Turn failed: {e}"),
         };
-        let error = match &self.partial.participant {
+        let error = match &turn.partial.participant {
             Some(name) => format!("@{name} · {error}"),
             None => error,
         };
-        if let Err(e) = self
-            .agent
-            .interrupted(std::mem::take(&mut self.partial), &error)
-        {
+        if let Err(e) = self.agent.interrupted(turn.partial, &error) {
             updates.push(Update::Notice(format!(
                 "{error}\nCould not save the session: {e:#}"
             )));
@@ -404,11 +475,11 @@ impl Controller {
             updates.push(Update::Notice(warning));
         }
         self.drain(&mut updates);
-        if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
-            self.finish(&mut updates).await;
+        while let Some(index) = self.turns.iter().position(|turn| turn.job.is_finished()) {
+            self.finish(index, &mut updates).await;
         }
-        if self.job.is_none() && self.compaction != Some(CompactionMode::Sync) {
-            self.start_next(&mut updates);
+        if self.compaction != Some(CompactionMode::Sync) {
+            self.start_ready(&mut updates);
         }
         updates
     }
@@ -418,12 +489,9 @@ impl Controller {
     }
 
     pub async fn close(&mut self) {
-        if let Some(group) = &mut self.group {
-            group.cancel();
-        }
-        if let Some(job) = &self.job {
-            job.abort();
-            self.finish(&mut Vec::new()).await;
+        self.stop_turns();
+        while !self.turns.is_empty() {
+            self.finish(0, &mut Vec::new()).await;
         }
         for agent in self.agents() {
             agent.cancel_compaction();

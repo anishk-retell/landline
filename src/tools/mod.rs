@@ -13,6 +13,8 @@ use crate::{
     session::{Call, Message},
 };
 
+#[path = "add_participant/lib.rs"]
+mod add_participant;
 #[path = "decline_to_respond/lib.rs"]
 mod decline_to_respond;
 #[path = "get_global_workspace/lib.rs"]
@@ -50,6 +52,7 @@ pub struct Tool {
     pub description: &'static str,
     pub schema: Value,
     action: Action,
+    group_only: bool,
     describe: fn(&Call, Option<&str>) -> String,
 }
 
@@ -70,8 +73,14 @@ impl Tool {
             description,
             schema,
             action,
+            group_only: false,
             describe: default_detail,
         }
+    }
+
+    fn group_only(mut self) -> Self {
+        self.group_only = true;
+        self
     }
 
     fn describe(mut self, describe: fn(&Call, Option<&str>) -> String) -> Self {
@@ -90,16 +99,22 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         get_role_workspace::definition(),
         get_global_workspace::definition(),
         load_skill::definition(),
+        add_participant::definition(),
         decline_to_respond::definition(),
     ]
 });
 
-pub fn definitions() -> &'static [Tool] {
-    &TOOLS
+// Discovery and execution use the same scope, including calls made directly
+// by a provider without a preceding tools/list request.
+pub fn definitions(agent: &Agent) -> impl Iterator<Item = &'static Tool> {
+    let in_group = agent.participant.is_some();
+    TOOLS
+        .iter()
+        .filter(move |tool| in_group || !tool.group_only)
 }
 
-fn lookup(name: &str) -> Option<&'static Tool> {
-    definitions().iter().find(|tool| tool.name == name)
+fn lookup(agent: &Agent, name: &str) -> Option<&'static Tool> {
+    definitions(agent).find(|tool| tool.name == name)
 }
 
 fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
@@ -128,8 +143,8 @@ async fn dispatch(agent: &Agent, request: Request<'_>) -> Result<String> {
     match request {
         Request::SkillCommand(command) => terminal::capture(agent, command).await,
         Request::Tool(call, source) => {
-            let tool =
-                lookup(&call.name).with_context(|| format!("Unknown tool: {}", call.name))?;
+            let tool = lookup(agent, &call.name)
+                .with_context(|| format!("Unknown tool: {}", call.name))?;
             let Action::Run(run) = tool.action else {
                 bail!("Turn control cannot run as an ordinary tool");
             };
@@ -147,7 +162,7 @@ fn default_detail(call: &Call, _: Option<&str>) -> String {
 }
 
 pub fn detail(call: &Call, output: Option<&str>) -> String {
-    match lookup(&call.name) {
+    match TOOLS.iter().find(|tool| tool.name == call.name) {
         Some(tool) => (tool.describe)(call, output),
         None => default_detail(call, output),
     }
@@ -193,7 +208,7 @@ pub enum Step {
 pub async fn execute(agent: &Agent, steps: Vec<Step>) -> Result<Outcome> {
     for step in &steps {
         if let Step::Call(call) = step
-            && let Some(tool) = lookup(&call.name)
+            && let Some(tool) = lookup(agent, &call.name)
             && let Action::Finish(finish) = tool.action
         {
             return Ok(Outcome::Finished(finish()));
@@ -204,7 +219,7 @@ pub async fn execute(agent: &Agent, steps: Vec<Step>) -> Result<Outcome> {
         match step {
             Step::Text(text) => {
                 if !text.is_empty() {
-                    agent.record(Message::Assistant(agent.assistant_message(text)))?;
+                    agent.record_text(text)?;
                 }
             }
             Step::Call(call) => results.push(run_one(agent, call, Source::Model).await?),

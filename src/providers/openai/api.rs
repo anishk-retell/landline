@@ -25,7 +25,7 @@ impl Api for OpenAI {
         max_tokens: u32,
         system: &str,
         snapshot: &Snapshot,
-        tools: &[Tool],
+        tools: &[&Tool],
     ) -> Value {
         let mut input = Vec::new();
         for message in &snapshot.messages {

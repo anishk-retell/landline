@@ -5,11 +5,13 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
+use super::{Controller, RunningTurn};
 use crate::{
     agent::Agent,
     context::Invocation,
-    group::{Participant, recipients},
-    providers::{Accounts, Auth, Models, Selection},
+    group::{Invitation, Participant, invitation_name, recipients},
+    providers::{Accounts, Auth, Effort, Models, Selection},
+    roles::{self, Profile},
     session::Message,
 };
 
@@ -30,7 +32,40 @@ pub struct Group {
     roster: Vec<Participant>,
     agents: HashMap<String, Agent>,
     queue: VecDeque<Request>,
-    active: Option<usize>,
+}
+
+impl Controller {
+    // Serialize invitations with the human picker and other running turns.
+    // An agent's choice leaves the human's model and account preferences alone.
+    pub(super) fn invite(&mut self, inviter: &str, invitation: Invitation) -> Result<Participant> {
+        ensure!(
+            self.turns
+                .iter()
+                .any(|turn| turn.is_for(inviter) && !turn.stopping),
+            "The inviting turn has stopped"
+        );
+        let group = self
+            .group
+            .as_mut()
+            .context("Only available in group chats")?;
+        let agent = group.agents.get(inviter).context("Unknown participant")?;
+        let model = invitation.model.trim();
+        ensure!(!model.is_empty(), "Specify a model ID or default");
+        let selection = self.models.prepare_named(
+            &self.accounts,
+            agent.selection.provider,
+            invitation.provider,
+            model,
+            invitation.reasoning_effort.unwrap_or(Effort::Default),
+        )?;
+        let role = invitation
+            .role
+            .as_deref()
+            .map(roles::normalize)
+            .transpose()?;
+        let name = invitation_name(group.roster(), invitation.name.as_deref());
+        group.add(&self.agent, name, selection, role.as_deref())
+    }
 }
 
 impl Group {
@@ -58,16 +93,11 @@ impl Group {
             roster,
             agents,
             queue: VecDeque::new(),
-            active: None,
         })
     }
 
     pub fn roster(&self) -> &[Participant] {
         &self.roster
-    }
-
-    pub fn active(&self) -> Option<&str> {
-        self.active.map(|index| self.roster[index].name.as_str())
     }
 
     pub fn pending(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -89,32 +119,42 @@ impl Group {
     pub(super) fn add(
         &mut self,
         session: &Agent,
-        person: Participant,
+        name: String,
         selection: Selection,
-    ) -> Result<()> {
-        let mut agent = session.for_participant(&person.name, selection);
-        agent.load_profile(person.role.as_ref())?;
+        role: Option<&str>,
+    ) -> Result<Participant> {
+        let mut agent = session.for_participant(&name, selection);
+        agent.load_role(role)?;
+        let person = Participant::new(name, &agent.selection, agent.profile().cloned());
         session.register(&person)?;
         self.agents.insert(person.name.clone(), agent);
-        self.roster.push(person);
-        Ok(())
+        self.roster.push(person.clone());
+        Ok(person)
     }
 
-    pub(super) fn observe(&mut self, message: &Arc<Message>) {
+    pub(super) fn observe(
+        &mut self,
+        message: &Arc<Message>,
+        roster_len: usize,
+        turns: &[RunningTurn],
+    ) {
         let (text, sender) = match message.as_ref() {
             Message::User(input) => (input.as_str(), None),
-            // Interrupted partial replies are saved after the active turn
-            // has ended. They must never cause a handoff.
-            Message::Assistant(answer)
-                if self
-                    .active()
-                    .is_some_and(|name| Some(name) == answer.participant.as_deref()) =>
-            {
-                (answer.text.as_str(), answer.participant.as_deref())
+            Message::Assistant(answer) => {
+                let Some(name) = answer.participant.as_deref() else {
+                    return;
+                };
+                // Ignore handoffs from aborted jobs and saved interrupted text.
+                if !turns.iter().any(|turn| turn.is_for(name) && !turn.stopping) {
+                    return;
+                }
+                (answer.text.as_str(), Some(name))
             }
             _ => return,
         };
-        for index in recipients(&self.roster, text, sender) {
+        // An invitation may have been processed since this message was
+        // committed. Only members already present then can receive the mention.
+        for index in recipients(&self.roster[..roster_len], text, sender) {
             self.queue.push_back(Request {
                 index,
                 trigger: message.clone(),
@@ -122,29 +162,29 @@ impl Group {
         }
     }
 
-    pub(super) fn next(&mut self, accounts: &Accounts) -> Option<Result<Ready>> {
-        let request = self.queue.front()?;
+    pub(super) fn next(
+        &mut self,
+        accounts: &Accounts,
+        turns: &[RunningTurn],
+    ) -> Option<Result<Ready>> {
+        // Requests for a busy participant stay in FIFO order. They must
+        // never hold up another participant, even during sign-in checks.
+        let position = self.queue.iter().position(|request| {
+            let person = &self.roster[request.index];
+            !turns.iter().any(|turn| turn.is_for(&person.name))
+                && !(person.auth == Auth::Subscription && accounts.checking(person.provider))
+        })?;
+        let request = self.queue.remove(position)?;
         let person = &self.roster[request.index];
-        if person.auth == Auth::Subscription && accounts.checking(person.provider) {
-            return None;
-        }
-        let request = self.queue.pop_front().unwrap();
         let agent = self.agents.get_mut(&person.name).unwrap();
-        let prepared = prepare(agent, person, accounts, request.trigger)
-            .with_context(|| format!("Could not start @{}", person.name));
-        if prepared.is_ok() {
-            self.active = Some(request.index);
-        }
-        Some(prepared)
-    }
-
-    pub(super) fn finish(&mut self) {
-        self.active = None;
+        Some(
+            prepare(agent, person, accounts, request.trigger)
+                .with_context(|| format!("Could not start @{}", person.name)),
+        )
     }
 
     pub(super) fn cancel(&mut self) {
         self.queue.clear();
-        self.finish();
     }
 }
 
@@ -161,7 +201,7 @@ fn prepare(
         person.auth.label(),
         person.name
     );
-    agent.load_profile(person.role.as_ref())?;
+    agent.load_role(person.role.as_ref().map(Profile::id))?;
     // Only human messages can invoke a skill directly. Each recipient loads
     // it into its own tool history.
     let skills = match trigger.as_ref() {

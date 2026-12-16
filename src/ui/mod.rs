@@ -10,10 +10,7 @@ mod view;
 
 pub use picker::{Choice, pick};
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -64,11 +61,10 @@ struct App {
     editor: Editor,
     viewport: Rect,
     overlay: Option<Overlay>,
-    started: Instant,
     palette: Palette,
     login: Option<Login>,
     awake: Awake,
-    activity: String,
+    send_blocked: bool,
     status: String,
 }
 
@@ -93,8 +89,7 @@ impl App {
             palette: Palette::default(),
             login: None,
             awake: Awake::default(),
-            started: Instant::now(),
-            activity: String::new(),
+            send_blocked: false,
             status: String::new(),
         }
     }
@@ -106,15 +101,7 @@ impl App {
     fn update(&mut self, update: Update) {
         match update {
             Update::Message(message) => self.transcript.messages.push(message),
-            Update::TurnStarted => {
-                self.transcript.clear_partial();
-                self.started = Instant::now();
-                self.activity = "Thinking".into();
-            }
             Update::Notice(text) => self.transcript.note(text),
-            Update::Activity(text) => {
-                self.activity = text.lines().next().unwrap_or_default().to_owned()
-            }
             Update::Compacted(result) => match result {
                 Ok(count) => self.status = format!("Summarized through message {count}"),
                 Err(error) => self.transcript.note(format!(
@@ -140,21 +127,13 @@ impl App {
         }
         match self.controller.submit(&input)? {
             Submission::Accepted => {}
-            Submission::TurnRunning => {
-                self.status = "Wait for this turn or press Esc to stop it".into();
-                return Ok(false);
-            }
-            Submission::Summarizing => {
-                self.status = "Wait for the summary or press Esc to cancel".into();
+            Submission::TurnRunning | Submission::Summarizing => {
+                self.send_blocked = true;
                 return Ok(false);
             }
         }
         self.editor.remember(&input);
         self.transcript.scroll = 0;
-        if self.controller.group().is_none() {
-            self.started = Instant::now();
-            self.activity = "Thinking".into();
-        }
         self.status.clear();
         self.editor.take();
         self.palette = Palette::default();
@@ -168,6 +147,7 @@ impl App {
             return Ok(true);
         }
         self.status.clear();
+        self.send_blocked = false;
         if let Some(overlay) = self.overlay.take() {
             match (key.code, overlay) {
                 (Char('c'), _) if ctrl => {}

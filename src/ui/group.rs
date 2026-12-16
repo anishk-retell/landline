@@ -5,7 +5,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{App, Overlay, theme::*};
 use crate::{
-    controller::Group,
+    controller::{Group, RunningTurn},
     group::{Participant, mentions, recipients},
 };
 
@@ -135,11 +135,11 @@ impl App {
     }
 }
 
-pub fn roster_line(frame: &mut Frame, area: Rect, group: &Group) {
+pub fn roster_line(frame: &mut Frame, area: Rect, group: &Group, turns: &[RunningTurn]) {
     let roster = group.roster();
     let mut people = Line::from("You".fg(IRIS));
     for (i, person) in roster.iter().enumerate() {
-        let active = group.active() == Some(person.name.as_str());
+        let active = turns.iter().any(|turn| turn.is_for(&person.name));
         let marker = if active {
             "●"
         } else if group.pending().any(|name| name == person.name) {
@@ -165,6 +165,36 @@ pub fn roster_line(frame: &mut Frame, area: Rect, group: &Group) {
         people.push_span("  ·  /add_participant".fg(MUTED));
     }
     frame.render_widget(people, area);
+}
+
+pub fn activity(group: &Group, turns: &[RunningTurn], width: usize) -> Vec<Span<'static>> {
+    let mut line = Line::default();
+    for turn in turns {
+        let Some(name) = turn.partial.participant.as_deref() else {
+            continue;
+        };
+        let elapsed = format!("  {}s", turn.started.elapsed().as_secs());
+        let action = if turns.len() > 1 {
+            turn.activity.split(" · ").next().unwrap_or_default()
+        } else {
+            &turn.activity
+        };
+        if !line.spans.is_empty() {
+            line.push_span("   ");
+        }
+        line.push_span(format!("@{name}  ").fg(color(group.roster(), name)).bold());
+        if turns.len() > 1 && line.width() + action.width() + elapsed.len() > width {
+            let count = format!("{} active", turns.len());
+            return if count.len() + 14 <= width {
+                vec![count.fg(ACCENT), "   F3 details".fg(MUTED)]
+            } else {
+                vec![count.fg(ACCENT)]
+            };
+        }
+        line.push_span(fit(action, width.saturating_sub(line.width() + elapsed.len())).fg(TEXT));
+        line.push_span(elapsed.fg(MUTED));
+    }
+    line.spans
 }
 
 pub fn landing(rows: &mut Vec<Line<'static>>, area: Rect, group: &Group) {
@@ -209,14 +239,21 @@ pub fn landing(rows: &mut Vec<Line<'static>>, area: Rect, group: &Group) {
     }
 }
 
-pub fn composer_title(group: &Group, input: &str, width: usize) -> Line<'static> {
+pub fn composer_title(
+    group: &Group,
+    turns: &[RunningTurn],
+    input: &str,
+    width: usize,
+) -> Line<'static> {
     let roster = group.roster();
     let targets = recipients(roster, input, None);
     if targets.is_empty() {
         return Line::from(" Post only ").fg(MUTED);
     }
-    let mut line = Line::from(if group.active().is_some() {
-        " Queue "
+    let busy = |index: &usize| turns.iter().any(|turn| turn.is_for(&roster[*index].name));
+    let all_busy = targets.iter().all(busy);
+    let mut line = Line::from(if all_busy {
+        " Queue for "
     } else {
         " Reply from "
     })
@@ -224,7 +261,12 @@ pub fn composer_title(group: &Group, input: &str, width: usize) -> Line<'static>
     for (i, &index) in targets.iter().enumerate() {
         let name = &roster[index].name;
         let remaining = targets.len() - i;
-        if line.width() + name.width() + 2 + usize::from(remaining > 1) * 5 > width {
+        let note = if !all_busy && busy(&index) {
+            "(queued) "
+        } else {
+            ""
+        };
+        if line.width() + name.width() + 2 + note.len() + usize::from(remaining > 1) * 5 > width {
             if i == 0 {
                 return Line::from(fit(&format!(" To @{name} "), width))
                     .fg(MEMBERS[index % MEMBERS.len()]);
@@ -237,12 +279,16 @@ pub fn composer_title(group: &Group, input: &str, width: usize) -> Line<'static>
                 .fg(MEMBERS[index % MEMBERS.len()])
                 .bold(),
         );
+        if !note.is_empty() {
+            line.push_span(note.fg(MUTED));
+        }
     }
     line
 }
 
 fn member_row(
     group: &Group,
+    turns: &[RunningTurn],
     person: &Participant,
     selected: bool,
     width: usize,
@@ -258,10 +304,13 @@ fn member_row(
             .fg(color(group.roster(), &person.name))
             .bold(),
     ]);
-    if group.active() == Some(person.name.as_str()) {
-        line.push_span("   ● speaking".fg(ACCENT));
-    } else if let Some(pos) = group.pending().position(|name| name == person.name) {
-        line.push_span(format!("   ○ queued {}", pos + 1).fg(GOLD));
+    let queued = group.pending().filter(|&name| name == person.name).count();
+    if let Some(turn) = turns.iter().find(|turn| turn.is_for(&person.name)) {
+        let action = turn.activity.split(" · ").next().unwrap_or_default();
+        line.push_span(format!("   ● {action}  {}s", turn.started.elapsed().as_secs()).fg(ACCENT));
+    }
+    if queued > 0 {
+        line.push_span(format!("   ○ {queued} queued").fg(GOLD));
     }
     let mut details = Vec::new();
     if let Some(role) = &person.role {
@@ -282,7 +331,13 @@ fn member_row(
     if selected { line.bg(SELECTED) } else { line }
 }
 
-pub fn members(frame: &mut Frame, area: Rect, group: &Group, selected: usize) {
+pub fn members(
+    frame: &mut Frame,
+    area: Rect,
+    group: &Group,
+    turns: &[RunningTurn],
+    selected: usize,
+) {
     let count = group.roster().len() + 1;
     let width = area.width.min(94);
     let height = area
@@ -320,7 +375,14 @@ pub fn members(frame: &mut Frame, area: Rect, group: &Group, selected: usize) {
         } else {
             let person = &group.roster()[index - 1];
             let active = index == selected;
-            rows.push(member_row(group, person, active, list.width as usize, true));
+            rows.push(member_row(
+                group,
+                turns,
+                person,
+                active,
+                list.width as usize,
+                true,
+            ));
             let mut details = Vec::new();
             if list.width >= 42 {
                 details.push(person.provider.name());
@@ -379,6 +441,15 @@ pub fn palette(frame: &mut Frame, area: Rect, app: &App) -> Option<Line<'static>
         count,
         matches.selected,
         action,
-        |i, active| member_row(group, matches.people[i], active, area.width as usize, false),
+        |i, active| {
+            member_row(
+                group,
+                app.controller.turns(),
+                matches.people[i],
+                active,
+                area.width as usize,
+                false,
+            )
+        },
     ))
 }
