@@ -23,6 +23,7 @@ struct RoleConfig {
 
 // Listing roles reads only their small config files. The selected role's
 // instructions are a separate snapshot, shared for the lifetime of a turn.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
     id: String,
@@ -85,6 +86,16 @@ fn read_file(path: &Path) -> Result<String> {
 }
 
 impl Profile {
+    // Profiles in saved group rosters must obey the same path and display
+    // rules as profiles read directly from a role directory.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            normalize(&self.name)? == self.id,
+            "Role name and directory do not match"
+        );
+        Ok(())
+    }
+
     pub fn create(root: &Path, name: &str) -> Result<Self> {
         let name = name.trim();
         let id = normalize(name)?;
@@ -122,15 +133,14 @@ impl Profile {
         let path = dir.join(CONFIG);
         let config: RoleConfig = toml::from_str(&read_file(&path)?)
             .with_context(|| format!("Reading {}", path.display()))?;
-        ensure!(
-            normalize(&config.name)? == id,
-            "The name in {} does not match its directory",
-            path.display()
-        );
-        Ok(Self {
+        let profile = Self {
             name: config.name,
             id: id.to_owned(),
-        })
+        };
+        profile
+            .validate()
+            .with_context(|| format!("Reading {}", path.display()))?;
+        Ok(profile)
     }
 
     pub fn id(&self) -> &str {

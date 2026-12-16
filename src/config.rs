@@ -9,11 +9,17 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
 use serde::Deserialize;
 
-use crate::providers::{Effort, ProviderId};
+use crate::{
+    group::ChatKind,
+    providers::{Effort, ProviderId},
+};
 
 #[derive(Parser)]
-#[command(version, about = "Landline · a terminal coding agent")]
+#[command(name = env!("CARGO_BIN_NAME"), version, about = "Landline · a terminal coding agent")]
 pub struct Args {
+    /// Start a group chat with gc, or filter the session picker by chat type
+    #[arg(value_enum)]
+    pub kind: Option<ChatKind>,
     /// Choose a previous session in this directory
     #[arg(long, conflicts_with = "resume_all")]
     pub resume: bool,

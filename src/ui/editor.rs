@@ -18,6 +18,30 @@ pub struct Layout<'a> {
 }
 
 impl Editor {
+    pub fn at_end(&self) -> bool {
+        self.cursor == self.text.len()
+    }
+
+    pub fn mention_query(&self) -> Option<&str> {
+        crate::group::query(&self.text, self.cursor).map(|(_, query)| query)
+    }
+
+    pub fn insert_mention(&mut self, name: &str) {
+        if let Some((range, _)) = crate::group::query(&self.text, self.cursor) {
+            self.cursor = range.start;
+            self.text.replace_range(range, "");
+        } else if self.cursor > 0 && !self.text[..self.cursor].ends_with(char::is_whitespace) {
+            self.insert(" ");
+        }
+        self.insert(&format!("@{name}"));
+        let rest = &self.text[self.cursor..];
+        if rest.starts_with(' ') {
+            self.cursor += 1;
+        } else if rest.is_empty() || rest.starts_with(crate::group::handle_char) {
+            self.insert(" ");
+        }
+    }
+
     pub fn remember(&mut self, text: &str) {
         if self.history.last().is_none_or(|s| s != text) {
             self.history.push(text.to_owned());
@@ -196,7 +220,7 @@ impl Editor {
             start = self.text.len();
             column = 0;
         }
-        if self.cursor == self.text.len() {
+        if self.at_end() {
             row = rows.len();
             col = column;
         }

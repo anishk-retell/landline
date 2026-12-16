@@ -2,6 +2,7 @@ use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Clear, Paragraph},
 };
+use unicode_width::UnicodeWidthStr;
 
 use super::{ModelDraft, Page, Selector, model_label};
 use crate::{
@@ -38,7 +39,7 @@ pub(super) fn preview_bounds(app: &App, role: &Role) -> (usize, usize) {
     )
 }
 
-fn row(name: &str, detail: &str, selected: bool, active: bool) -> Line<'static> {
+fn row(width: usize, name: &str, detail: &str, selected: bool, active: bool) -> Line<'static> {
     let primary = if selected { ACCENT } else { TEXT };
     let mut spans = vec![
         if selected {
@@ -46,20 +47,26 @@ fn row(name: &str, detail: &str, selected: bool, active: bool) -> Line<'static> 
         } else {
             "   ".fg(primary)
         },
-        name.to_owned().fg(primary).bold(),
+        fit(name, width.saturating_sub(if active { 6 } else { 3 }))
+            .fg(primary)
+            .bold(),
     ];
     if active {
         spans.push("  ✓".fg(ACCENT));
     }
-    if !detail.is_empty() {
-        spans.push(format!("   {detail}").fg(MUTED));
+    let available = width.saturating_sub(name.width() + if active { 9 } else { 6 });
+    if !detail.is_empty() && available >= 3 {
+        spans.push(format!("   {}", fit(detail, available)).fg(MUTED));
     }
     let line = Line::from(spans);
     if selected { line.bg(EDGE) } else { line }
 }
 
 pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &Selector) {
+    let w = area.width.min(WIDTH);
+    let columns = usize::from(w.saturating_sub(4));
     let current = app.controller.selection();
+    let group = app.controller.group().is_some();
     let accounts = app.controller.accounts();
     let mut lines = Vec::new();
     let mut index = 0;
@@ -76,6 +83,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                     _ => provider.backend().key_var(),
                 };
                 lines.push(row(
+                    columns,
                     &format!("{} / {}", provider.name(), auth.label()),
                     detail,
                     i == index,
@@ -113,22 +121,43 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                     None if choice.cli_default() => "subscription required",
                     None => "connect with /provider",
                 };
+                let label = model.map(model_label).unwrap_or("Other model…");
+                let name = if columns < 34 {
+                    label.to_string()
+                } else if columns < 54 {
+                    format!("{}  {label}", provider.name())
+                } else {
+                    format!("{:<7}  {label:<22}", provider.name())
+                };
+                let method = if columns < 54 {
+                    match auth {
+                        Some(Auth::Subscription) => "sub",
+                        Some(Auth::ApiKey) => "key",
+                        None if accounts.checking(provider) => "…",
+                        None => "offline",
+                    }
+                } else {
+                    method
+                };
                 let mut line = row(
-                    &format!(
-                        "{:<7}  {:<22}",
-                        provider.name(),
-                        model.map(model_label).unwrap_or("Other model…")
-                    ),
+                    columns,
+                    &name,
                     method,
                     i == index,
-                    current.provider == provider && model == Some(current.model.as_str()),
+                    !group && current.provider == provider && model == Some(current.model.as_str()),
                 );
                 if auth.is_none() && i != index {
                     line = line.dim();
                 }
                 lines.push(line);
             }
-            "Model · all providers".to_owned()
+            if columns < 34 {
+                format!("Model · {}", choices[index].provider.name())
+            } else if group {
+                "Add participant · Choose model".to_owned()
+            } else {
+                "Model · all providers".to_owned()
+            }
         }
         Selector::Custom { provider, value } => {
             lines.push(
@@ -160,10 +189,12 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                     Effort::Max => "highest effort",
                 };
                 lines.push(row(
+                    columns,
                     effort.name(),
                     desc,
                     i == index,
-                    current.provider == *provider
+                    !group
+                        && current.provider == *provider
                         && current.model == *model
                         && current.effort == effort,
                 ));
@@ -173,20 +204,34 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
             } else {
                 "↑↓ select    Enter confirm effort    Esc back"
             };
-            format!(
-                "Reasoning effort · {} · {} · {}",
-                provider.name(),
-                auth.label(),
-                model_label(model)
-            )
+            if columns < 50 {
+                format!("Effort · {}", auth.label())
+            } else {
+                format!(
+                    "Reasoning effort · {} · {} · {}",
+                    provider.name(),
+                    auth.label(),
+                    model_label(model)
+                )
+            }
         }
         Selector::Roles(picker) => match &picker.page {
             Page::Browse | Page::Choose(_) => {
                 index = picker.selected;
                 let active = app.controller.profile().map(|p| p.id());
                 let title = if let Page::Choose(draft) = &picker.page {
-                    lines.push(row("No role", "", index == 0, active.is_none()));
-                    help = "↑↓ select    Enter apply    Esc back to effort";
+                    lines.push(row(
+                        columns,
+                        "No role",
+                        "",
+                        index == 0,
+                        !group && active.is_none(),
+                    ));
+                    help = if group {
+                        "↑↓ select    Enter choose name    Esc back to effort"
+                    } else {
+                        "↑↓ select    Enter apply    Esc back to effort"
+                    };
                     format!(
                         "Role · {} · {} · {} · {}",
                         draft.provider.name(),
@@ -195,12 +240,17 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                         draft.auth.label(),
                     )
                 } else {
-                    lines.push(row("+ Create role…", "", index == 0, false));
-                    help = "Enter open    N create    /model assigns a role    Esc close";
+                    lines.push(row(columns, "+ Create role…", "", index == 0, false));
+                    help = if group {
+                        "Enter open    N create    Esc close"
+                    } else {
+                        "Enter open    N create    /model assigns a role    Esc close"
+                    };
                     "Roles".to_owned()
                 };
                 for (i, profile) in picker.profiles.iter().enumerate() {
                     lines.push(row(
+                        columns,
                         &profile.name,
                         profile.id(),
                         i + 1 == index,
@@ -229,12 +279,83 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
             } => {
                 scroll = Some(*offset);
                 lines = preview_lines(app, role);
-                help = "↑↓ scroll    Edit the file directly    /model to select    Esc back";
+                help = if group {
+                    "↑↓ scroll    Edit the file directly    Esc back"
+                } else {
+                    "↑↓ scroll    Edit the file directly    /model to select    Esc back"
+                };
                 format!("{} · SOUL.md", role.profile.name)
             }
         },
+        Selector::Name {
+            draft,
+            profile,
+            value,
+            suggestion,
+        } => {
+            let empty = value.is_empty();
+            let name = if empty {
+                suggestion
+            } else {
+                value.strip_prefix('@').unwrap_or(value)
+            };
+            lines.push(Line::from(vec![
+                "❯ @".fg(ACCENT),
+                fit(name, columns.saturating_sub(4))
+                    .fg(if empty { MUTED } else { TEXT })
+                    .bold(),
+                "▏".fg(ACCENT),
+            ]));
+            lines.push(
+                Line::from(if columns < 50 && empty {
+                    "Type to rename"
+                } else if columns < 50 {
+                    "1–24 letters, 0–9, _ or -"
+                } else if empty {
+                    "Enter accepts this name. Type to choose your own."
+                } else {
+                    "Letters, digits, _ and -   ·   Up to 24 characters"
+                })
+                .fg(MUTED),
+            );
+            if area.height >= 12 {
+                lines.push(Line::default());
+            }
+            lines.push(Line::from(vec![
+                "Model    ".fg(MUTED),
+                fit(
+                    &format!("{} · {}", draft.provider.name(), model_label(&draft.model)),
+                    columns.saturating_sub(9),
+                )
+                .fg(TEXT),
+            ]));
+            let mut effort =
+                Line::from(vec!["Effort   ".fg(MUTED), draft.effort().name().fg(TEXT)]);
+            if columns >= 36 {
+                effort.push_span(format!("   ·   {}", draft.auth.label()).fg(MUTED));
+            }
+            lines.push(effort);
+            lines.push(Line::from(vec![
+                "Role     ".fg(MUTED),
+                fit(
+                    profile.as_ref().map_or("No role", |p| p.name.as_str()),
+                    columns.saturating_sub(9),
+                )
+                .fg(TEXT),
+            ]));
+            help = if columns < 54 {
+                "Enter add    Esc back"
+            } else {
+                "Enter add participant    Ctrl+U reset name    Esc back"
+            };
+            if columns < 34 {
+                "Name and review"
+            } else {
+                "Add participant · Name and review"
+            }
+            .to_owned()
+        }
     };
-    let w = area.width.min(WIDTH);
     let h = (lines.len() + PANEL_ROWS as usize).min(area.height as usize) as u16;
     let panel = Rect::new(
         area.x + (area.width - w) / 2,
@@ -247,7 +368,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
         Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(IRIS)
-            .title(format!(" {title} ").fg(IRIS).bold())
+            .title(format!(" {} ", fit(&title, columns)).fg(IRIS).bold())
             .bg(PANEL),
         panel,
     );
@@ -278,9 +399,17 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
             Selector::ApiKey { .. }
                 | Selector::Custom { .. }
                 | Selector::Models { .. }
+                | Selector::Name { .. }
                 | Selector::Roles(_)
         ) {
-        Line::from(app.status.as_str()).fg(GOLD)
+        Line::from(fit(&app.status, columns)).fg(GOLD)
+    } else if help.width() > columns {
+        Line::from(if columns < 22 {
+            "Enter   Esc"
+        } else {
+            "Enter choose  Esc back"
+        })
+        .fg(MUTED)
     } else {
         Line::from(help).fg(MUTED)
     };

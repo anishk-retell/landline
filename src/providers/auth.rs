@@ -15,7 +15,8 @@ use zeroize::Zeroizing;
 use super::ProviderId;
 use crate::config::{AuthSetting, Config};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Auth {
     ApiKey,
     Subscription,

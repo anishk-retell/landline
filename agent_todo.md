@@ -30,6 +30,19 @@
     - Whenever a role is added to a session (either GC, or selected from the model selector in a normal session), it should automatically load the `SOUL.md` file. (FINISHED)
     - Also maintain a `role_config.toml` file. This should just contain the non-normalized name for now. (FINISHED)
     - An agent can only have 0 or 1 role (in normal or GC context). (FINISHED)
+- Group Chat Mode (FINISHED)
+    - This is a seperate chat type (the current one can be of type 'normal') (FINISHED)
+    - You can create a chat of this type by running `ll gc` (FINISHED)
+    - When you're dropped in, you will be the only person in the GC (no agents yet) (FINISHED)
+    - You can add agents via the `/add_participant` command (only available in GC). This will allow you to select a model & reasoning level as well as optionally a role and optionally a name (if a name is not chosen, it should automatically select some name from a hardcoded list, feel free to make these names created/funny). (FINISHED)
+    - Whenever you send a message, it triggers an agent turn only if you include `@<agent-name>`. Whenever I type `@` a pop up (similar to that for slash commands) should apear and give me a list of all the existing agents in the chat.  (FINISHED)
+    - All messages and tool calls should be saved to the session history. However, for any given agent, they should only see their own tool calls (but all messages by the human user and all agents). (FINISHED)
+    - An agent message should also trigger a turn for another agent by placing `@<agent-name>` in their output (FINISHED)
+    - If a message (from user or agent) has multiple `@<agent-name>` in it, it should trigger a turn for all agents listed. (if the same agent is mentioned multiple times, it should still only trigger a single turn). (FINISHED)
+    - User (and agent) messages that don't mention anyone should get displayed in the TUI as normal and added to the session history, but not trigger any agent turn. (though later agent turns should be ablet to see this message just like any other message). (FINISHED)
+    - Mentioning an agent just triggers a turn. If you have specific instructions for that agent, you should probably put them in the same message as the mention. (FINISHED)
+    - Make this all of this `@` behavior is documented in the prompt for GC. (FINISHED)
+    - part of the prompt: "an agent may delegate something to another agent in the chat if it makes sense to do so". (FINISHED)
 
 
 ## Architecture
@@ -41,12 +54,3 @@
 
 ## Roadmap
 - Permissions system. For now, everything is allowed. 
-- Group Chat Mode
-    - This is a seperate chat type (the current one can be of type 'normal')
-    - You can create a chat of this type by running `ll gc`
-    - When you're dropped in, you will be the only person in the GC (no agents yet)
-    - You can add agents via the `/add_participant` command (only available in GC). This will allow you to select a model & reasoning level as well as optionally a role and optionally a name. 
-    - Whenever you send a message, it triggers an agent turn for all agents in the chat. The prompt for GC should tell agents to use the decline to respond tool unless the message addresses them directly. 
-    - All messages and tool calls should be saved to the session history. However, for any given agent, they should only see their own tool calls (but all messages by the human user and all agents). 
-    - An agent message should also trigger a turn for all other agents. Once again, if the message doesn't directly apply to them, they should decline to respond. 
-    - part of the prompt: "an agent may delegate something to another agent in the chat if it makes sense to do so". 

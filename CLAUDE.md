@@ -1,6 +1,8 @@
 # Working on Landline
 
-Landline is a Rust terminal agent. The executable is `ll`. Read `README.md` for user-facing behavior and `agent_todo.md` for the scope and roadmap. Only add `(FINISHED)` markers to completed items in the todo file.
+Landline is a Rust terminal agent. The executable is `lln`. Read `README.md` for user-facing behavior and `agent_todo.md` for the scope and roadmap. Only add `(FINISHED)` markers to completed items in the todo file.
+
+Backward compatibility with older on-disk formats is optional. Skip migrations and legacy readers for saved sessions, configuration, roles, SQLite state, and other local data unless explicitly requested.
 
 ## Where changes belong
 
@@ -9,6 +11,7 @@ Landline is a Rust terminal agent. The executable is `ll`. Read `README.md` for 
 | Startup | `src/main.rs` | Parse flags, open or resume a session, build the environment, and restore the terminal on exit. |
 | Terminal | `src/ui/` | Handle keys, drafts, overlays, terminal handoff for sign-in, and rendering. Send user actions to the controller. |
 | Session orchestration | `src/controller.rs` | Start and interrupt turns, run explicit skills, track partial replies, coordinate compaction, and apply model selections. |
+| Group chats | `src/group.rs` and `src/controller/group.rs` | Keep participant metadata and mention parsing in `group.rs`. The controller owns the roster, live agents, pending requests and cancellation. Render group controls in `src/ui/group.rs`. |
 | Agent | `src/agent.rs` | Run a turn, emit events, record messages, and manage the background summary task. |
 | Session persistence | `src/session.rs` | Own the JSONL journal, history snapshots, summary boundaries, resumption, locking, and cleanup. |
 | Cross-session state | `src/state.rs` | Own `~/.landline/state.sqlite3` and its single `kv` table with a unique text primary key and a text value. Store only `last_model_used_<provider>` for now. |
@@ -18,13 +21,20 @@ Keep Ratatui and Crossterm out of session and provider logic. Render the control
 
 ## Providers and model selection
 
-- `src/config.rs` and `src/defaults.toml` define saved preferences. Give each setting a commented default. Existing partial config files must keep working.
+- `src/config.rs` and `src/defaults.toml` define saved preferences. Give each setting a commented default. Use defaults for omitted settings.
 - `src/providers/auth.rs` owns connected accounts, credential checks and sign-in preferences. `/provider` connects accounts. It leaves the active provider, model and reasoning effort unchanged.
 - `src/providers/models.rs` owns model choices and validation. For new sessions, prefer `--model`, then the provider’s remembered model, then its config default. The controller saves only the model ID when a selection is confirmed or a user turn begins. Keep credentials, roles and reasoning effort out of SQLite.
 - `/model` lists all providers together. Apply a selection through the controller after confirmation. Running turns and summaries retain their original selection.
 - Accept new API keys only through the masked field. Keep these keys out of prompts, transcripts, config, logs and child-process environments. Let the provider CLI manage subscription credentials.
 - To add a provider, create `src/providers/<name>/`, add its `ProviderId` and backend mapping in `src/providers/mod.rs`, and supply its config defaults. Implement the model catalog and effort rules in `mod.rs`, authentication in `auth.rs`, API encoding and decoding in `api.rs`, and CLI flags and events in `subscription.rs`.
 - Shared provider modules own HTTP streaming, the tool loop, subprocess lifetime and the local MCP bridge. Keep provider-specific wire formats inside the provider directory. Replay data belongs only to the current request loop.
+
+## Group chats
+
+- `lln gc` starts an empty group. Persist the chat kind and participant records in the session journal. Keep actual credentials, role contents, shell handles and the live queue out of participant metadata.
+- Use the shared mention parser for completion, highlighting and scheduling. Only newly committed human and agent messages can enqueue turns. Deduplicate by handle within each message, ignore self-mentions and run queued requests one at a time in mention order. Never schedule from tools, notices, interrupted partials, summaries or replayed history.
+- The local transcript includes every speaker and tool. Apply visibility checks in `History` for snapshots, context refreshes and compaction. A participant sees all public dialogue and only its own tools. Keep separate shell handles, summary jobs and saved summary boundaries for each participant. Label peer messages in the incoming context.
+- `/add_participant` is group-only. Reuse the normal model, effort and role selectors, then confirm the name before registering the participant. Keep the model picker default separate from existing participants. Esc stops the active group turn and clears pending requests.
 
 ## Roles
 
@@ -42,10 +52,10 @@ Keep Ratatui and Crossterm out of session and provider logic. Render the control
 
 ## Session invariants
 
-Preserve compatibility with existing JSONL sessions. Compaction summarizes a snapshot and keeps the transcript available for scrolling. Only a successful, current summary may advance the saved boundary. Preserve messages that arrived while it ran. Manual compaction defaults to synchronous. Automatic and asynchronous summaries allow further turns.
+Compaction summarizes a snapshot and keeps the transcript available for scrolling. Only a successful, current summary may advance the saved boundary. Preserve messages that arrived while it ran. Manual compaction defaults to synchronous. Automatic and asynchronous summaries allow further turns.
 
 ## Verification and documentation
 
-Use `cargo fmt --all -- --check`, `cargo check --locked --bin ll` and `cargo clippy --locked --bin ll -- -D warnings` for static checks. Run tests only when the user requests them.
+Use `cargo fmt --all -- --check`, `cargo check --locked --bin lln` and `cargo clippy --locked --bin lln -- -D warnings` for static checks. Run tests only when the user requests them.
 
 `CLAUDE.md` and `AGENTS.md` are hard links in this workspace. Edit in place and verify with `ls -li CLAUDE.md AGENTS.md`. Both names should show the same inode. Git stores their contents independently, so check the link after a fresh checkout or an editor save that replaces a file.

@@ -2,13 +2,10 @@ use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::{
-    App, Overlay,
-    commands::{COMMANDS, skill_prefix},
-    matching_skills, selectors,
-};
+use super::{App, Overlay, commands::skill_prefix, group, matching_skills, selectors};
 use crate::controller::CompactionMode;
 
 const BASE: Color = Color::Rgb(13, 17, 26);
@@ -20,6 +17,26 @@ pub const MUTED: Color = Color::Rgb(144, 160, 185);
 pub const IRIS: Color = Color::Rgb(181, 163, 255);
 pub const GOLD: Color = Color::Rgb(244, 197, 120);
 pub const CORAL: Color = Color::Rgb(255, 144, 141);
+
+// Terminal widths are display cells, not byte or character counts.
+pub(super) fn fit(text: &str, columns: usize) -> String {
+    if text.width() <= columns {
+        return text.to_owned();
+    }
+    let mut left = columns.saturating_sub(1);
+    let mut result = String::new();
+    for glyph in text.graphemes(true) {
+        let Some(remaining) = left.checked_sub(glyph.width()) else {
+            break;
+        };
+        result.push_str(glyph);
+        left = remaining;
+    }
+    if columns > 0 {
+        result.push('…');
+    }
+    result
+}
 
 pub fn canvas(frame: &mut Frame) -> Rect {
     let screen = frame.area();
@@ -49,6 +66,9 @@ pub fn brand() -> Span<'static> {
 }
 
 fn header(frame: &mut Frame, area: Rect, app: &App) {
+    if let Some(chat) = app.controller.group() {
+        return group::header(frame, area, app, chat);
+    }
     let env = app.controller.env();
     let selection = app.controller.selection();
     let mut meta = app.controller.display_name();
@@ -80,6 +100,9 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn landing(frame: &mut Frame, area: Rect, app: &App) {
+    if let Some(chat) = app.controller.group() {
+        return group::landing(frame, area, chat);
+    }
     let instructions = &app.controller.env().instructions;
     let mut lines = vec![
         Line::from(vec![
@@ -122,6 +145,24 @@ fn status(frame: &mut Frame, area: Rect, app: &App) {
         let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let symbol = spinner[(elapsed.as_millis() / 90) as usize % spinner.len()];
         spans.push(format!(" {symbol}  ").fg(ACCENT));
+        if let Some(chat) = app.controller.group() {
+            if let Some(name) = chat.active() {
+                spans.push(
+                    format!("@{name}  ")
+                        .fg(group::color(chat.roster(), name))
+                        .bold(),
+                );
+            }
+            if let Some(next) = chat.pending().next() {
+                let count = chat.pending().len();
+                let more = if count > 1 {
+                    format!(" +{}", count - 1)
+                } else {
+                    String::new()
+                };
+                spans.push(format!("Next @{next}{more}   ").fg(MUTED));
+            }
+        }
         spans.push(app.activity.clone().fg(TEXT));
         spans.push(format!("   {}s", elapsed.as_secs()).fg(MUTED));
     } else if app.status.is_empty() && app.controller.compaction() != Some(CompactionMode::Sync) {
@@ -137,8 +178,14 @@ fn status(frame: &mut Frame, area: Rect, app: &App) {
             CompactionMode::Async => "   ◌  Summarizing in background".fg(IRIS),
         });
     }
-    if !app.status.is_empty() {
-        spans.push(format!("  {}", app.status).fg(GOLD));
+    if !app.status.is_empty() && !matches!(app.overlay, Some(Overlay::Selector(_))) {
+        spans.push(
+            format!(
+                "  {}",
+                fit(&app.status, area.width.saturating_sub(2) as usize)
+            )
+            .fg(GOLD),
+        );
     }
     if app.transcript.scroll > 0 {
         spans.push(format!("   ↑ {} lines", app.transcript.scroll).fg(GOLD));
@@ -152,6 +199,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     app.viewport = area;
+    let chat = app.controller.group();
+    let roster = chat.map_or(&[][..], |chat| chat.roster());
     let input = app.editor.layout(app.editor_width());
     let height = (input.rows.len().min(8) as u16).min(area.height / 3);
     let [top, history, state, compose, hints] = Layout::vertical([
@@ -167,7 +216,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         landing(frame, history, app);
     } else {
         app.transcript
-            .draw(frame, history, app.controller.partial());
+            .draw(frame, history, app.controller.partial(), roster);
     }
     palette(frame, history, app);
     status(frame, state, app);
@@ -175,13 +224,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let busy =
         app.controller.running() || app.controller.compaction() == Some(CompactionMode::Sync);
     let border = if busy { IRIS } else { ACCENT };
-    frame.render_widget(
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(border)
-            .bg(PANEL),
-        compose,
-    );
+    let mut composer = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .bg(PANEL);
+    if let Some(chat) = chat
+        && !app.editor.text.trim().is_empty()
+        && !app.editor.text.starts_with('/')
+    {
+        composer = composer.title(group::composer_title(
+            chat,
+            &app.editor.text,
+            compose.width as usize - 2,
+        ));
+    }
+    frame.render_widget(composer, compose);
     let first = (input.row + 1).saturating_sub(height as usize);
     let rows: Vec<_> = input
         .rows
@@ -195,41 +252,59 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             } else {
                 "   ".fg(border)
             };
-            let body = if app.editor.text.is_empty() {
-                (if busy {
-                    "Draft the next message…"
-                } else {
-                    "Ask Landline…"
-                })
-                .fg(MUTED)
+            let mut spans = vec![leader];
+            if app.editor.text.is_empty() {
+                spans.push(
+                    (if chat.is_some() && area.width < 40 {
+                        "Note or @name"
+                    } else if chat.is_some() {
+                        "Post a note or @mention an agent…"
+                    } else if busy {
+                        "Draft the next message…"
+                    } else {
+                        "Ask Landline…"
+                    })
+                    .fg(MUTED),
+                );
             } else {
-                (*row).fg(TEXT)
-            };
-            Line::from(vec![leader, body])
+                spans.extend(group::highlight(row, roster, Style::new().fg(TEXT)));
+            }
+            Line::from(spans)
         })
         .collect();
     frame.render_widget(Paragraph::new(rows), compose.inner(Margin::new(1, 1)));
-    let action = if busy { "Esc stop" } else { "Enter send" };
-    let mut controls = vec![format!(" {action}").fg(TEXT)];
-    if area.width >= 38 {
-        controls.push("    Ctrl+J newline".fg(MUTED));
-    }
-    if area.width >= 64 {
-        controls.push("    PgUp/Dn scroll".fg(MUTED));
-    }
-    if area.width >= 88 {
-        controls.push(
-            (if app.transcript.expanded {
-                "    Ctrl+T collapse"
-            } else {
-                "    Ctrl+T tools"
-            })
-            .fg(MUTED),
-        );
-    }
+    let action = if busy && chat.is_some() && area.width >= 25 {
+        "Esc stop group"
+    } else if busy {
+        "Esc stop"
+    } else if chat.is_some() {
+        "Enter post"
+    } else {
+        "Enter send"
+    };
     let [keys, help] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(9)]).areas(hints);
-    frame.render_widget(Line::from(controls), keys);
+    let mut controls = Line::from(format!(" {action}")).fg(TEXT);
+    let tools = if app.transcript.expanded {
+        "Ctrl+T collapse"
+    } else {
+        "Ctrl+T tools"
+    };
+    for label in [
+        chat.map(|_| "@ mention"),
+        chat.map(|_| "F3 members"),
+        Some("Ctrl+J newline"),
+        Some("PgUp/Dn scroll"),
+        Some(tools),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if controls.width() + 3 + label.width() <= keys.width as usize {
+            controls.push_span(format!("   {label}").fg(MUTED));
+        }
+    }
+    frame.render_widget(controls, keys);
     frame.render_widget(Line::from("F1 help ").fg(MUTED).right_aligned(), help);
     if let Some(overlay) = &app.overlay {
         modal(frame, area, app, overlay);
@@ -242,8 +317,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 }
 
 fn palette(frame: &mut Frame, area: Rect, app: &App) {
+    if area.height < 2 || group::palette(frame, area, app) {
+        return;
+    }
     let items = app.suggestions();
-    if items.is_empty() || area.height < 2 {
+    if items.is_empty() {
         return;
     }
     let count = items.len().min(area.height as usize - 1).min(7);
@@ -298,7 +376,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("/ · Tab", "Browse and complete commands or skills"),
     ("Esc / Ctrl+D", "Interrupt or return to latest reply / quit"),
     (
-        "ll --resume[-all]",
+        concat!(env!("CARGO_BIN_NAME"), " --resume[-all]"),
         "Reopen a session here or across projects",
     ),
 ];
@@ -316,9 +394,12 @@ fn modal(frame: &mut Frame, area: Rect, app: &App, overlay: &Overlay) {
     };
     let width = area.width.min(78);
     let height = match overlay {
-        Overlay::Help => area
-            .height
-            .min((SHORTCUTS.len() + COMMANDS.len() + 4) as u16),
+        Overlay::Help => area.height.min(
+            (SHORTCUTS.len()
+                + app.commands().count()
+                + 4
+                + usize::from(app.controller.group().is_some())) as u16,
+        ),
         _ => area.height.min(22),
     };
     let panel = Rect::new(
@@ -331,14 +412,23 @@ fn modal(frame: &mut Frame, area: Rect, app: &App, overlay: &Overlay) {
     let mut lines = Vec::new();
     let title = match overlay {
         Overlay::Selector(selector) => return selectors::draw(frame, area, app, selector),
+        Overlay::Members { selected } => {
+            return group::members(frame, area, app.controller.group().unwrap(), *selected);
+        }
         Overlay::Help => {
+            if app.controller.group().is_some() {
+                lines.push(Line::from(vec![
+                    format!("{:<21}", "@ · F3").fg(ACCENT),
+                    "Mention agents · group members and invitations".fg(TEXT),
+                ]));
+            }
             for &(key, detail) in SHORTCUTS {
                 lines.push(Line::from(vec![
                     format!("{key:<21}").fg(ACCENT),
                     detail.fg(TEXT),
                 ]));
             }
-            for command in COMMANDS {
+            for command in app.commands() {
                 lines.push(Line::from(vec![
                     format!("/{:<20}", command.name).fg(ACCENT),
                     command.description.fg(TEXT),

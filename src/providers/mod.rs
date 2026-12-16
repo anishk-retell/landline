@@ -22,7 +22,7 @@ pub use auth::{Accounts, Auth, VerifiedKey, login_command, signed_in};
 pub use mcp::{BRIDGE_FLAG, bridge};
 pub use models::{Effort, Models, Selection, Settings};
 
-#[derive(Clone, Copy, Debug, Deserialize, ValueEnum, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, serde::Serialize, Deserialize, ValueEnum, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderId {
     #[value(name = "openai")]

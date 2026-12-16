@@ -70,11 +70,12 @@ impl App {
                 (provider, Auth::ApiKey)
             }
         };
-        self.status = format!(
-            "Connected {} · {}    /model to choose a model",
-            provider.name(),
-            auth.label()
-        );
+        let next = if self.controller.group().is_some() {
+            "/add_participant to invite an agent"
+        } else {
+            "/model to choose a model"
+        };
+        self.status = format!("Connected {} · {}    {next}", provider.name(), auth.label());
         Ok(())
     }
 

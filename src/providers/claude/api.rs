@@ -44,11 +44,10 @@ impl Api for Claude {
                 Message::User(text) => {
                     push(&mut messages, "user", json!({"type":"text","text":text}));
                 }
-                Message::Assistant(message) => push(
-                    &mut messages,
-                    "assistant",
-                    json!({"type":"text","text":message.text}),
-                ),
+                Message::Assistant(message) => {
+                    let (role, text) = prompts::api_speaker(snapshot, message);
+                    push(&mut messages, role, json!({"type":"text","text":text}));
+                }
                 Message::Notice(_) => push(
                     &mut messages,
                     "user",
@@ -58,6 +57,7 @@ impl Api for Claude {
                     call,
                     output,
                     failed,
+                    ..
                 } => {
                     push(&mut messages, "assistant", tool_use(call));
                     push(

@@ -16,11 +16,25 @@ fn run(app: &mut App, _: &[&str]) -> Result<Dispatch> {
     if let Some(profile) = app.controller.profile() {
         files.push(profile.soul_path(&env.root).display().to_string());
     }
+    let description = if let Some(group) = app.controller.group() {
+        for person in group.roster() {
+            if let Some(role) = &person.role {
+                files.push(format!(
+                    "@{}  {}",
+                    person.name,
+                    role.soul_path(&env.root).display()
+                ));
+            }
+        }
+        format!("Group chat · {} agents", group.roster().len())
+    } else {
+        app.controller.display_name()
+    };
     app.transcript.note(format!(
         "Session {}\n{}\n{}\n{} instruction files · {} skills\n{}",
         env.id,
         env.cwd.display(),
-        app.controller.display_name(),
+        description,
         files.len(),
         env.instructions.skills.len(),
         files.join("\n")

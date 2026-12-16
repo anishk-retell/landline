@@ -166,6 +166,7 @@ async fn run_one(agent: &Agent, call: Call, source: Source) -> Result<Arc<Messag
         Err(error) => (format!("{error:#}"), true),
     };
     agent.record(Message::Tool {
+        participant: agent.participant.clone(),
         call,
         output,
         failed,

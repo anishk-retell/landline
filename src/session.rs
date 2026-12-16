@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{BufRead, BufReader, Seek, Write},
     path::{Path, PathBuf},
@@ -11,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::config::{new_file, private_dir};
+use crate::{
+    config::{new_file, private_dir},
+    group::{ChatKind, Participant, validate_name},
+};
 
 const RETENTION: Duration = Duration::from_secs(90 * 86400);
 
@@ -20,6 +24,8 @@ pub struct Header {
     pub id: Uuid,
     pub cwd: PathBuf,
     pub title: String,
+    #[serde(default)]
+    pub kind: ChatKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<String>,
 }
@@ -37,7 +43,7 @@ pub fn workspace(root: &Path, id: Uuid) -> PathBuf {
     root.join("session_workspaces").join(id.to_string())
 }
 
-// Only inspect headers in the picker. Never treat an unrelated file as a session.
+// Identify sessions by their headers. Never treat an unrelated file as a session.
 pub fn scan(root: &Path, list: bool) -> Result<Vec<Listing>> {
     let mut sessions = Vec::new();
     for entry in fs::read_dir(private_dir(&root.join("sessions"))?)? {
@@ -63,7 +69,8 @@ pub fn scan(root: &Path, list: bool) -> Result<Vec<Listing>> {
         let Ok(file) = File::open(&file_path) else {
             continue;
         };
-        let Ok(header) = read_header(&mut BufReader::new(&file)) else {
+        let mut reader = BufReader::new(&file);
+        let Ok(mut header) = read_header(&mut reader) else {
             continue;
         };
         if header.id != id {
@@ -78,6 +85,13 @@ pub fn scan(root: &Path, list: bool) -> Result<Vec<Listing>> {
             }
             fs::remove_file(file_path)?;
         } else if list {
+            // Inviting the first agent creates the journal before the chat
+            // has a topic. Look only at the short opening sequence.
+            if header.kind == ChatKind::Group
+                && let Some(title) = group_title(reader)
+            {
+                header.title = title;
+            }
             sessions.push(Listing { header, modified });
         }
     }
@@ -89,6 +103,24 @@ fn read_header(reader: &mut impl BufRead) -> Result<Header> {
     let mut line = String::new();
     reader.read_line(&mut line)?;
     Ok(serde_json::from_str(&line)?)
+}
+
+fn title(text: &str) -> String {
+    text.chars()
+        .take(100)
+        .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+        .collect()
+}
+
+fn group_title(reader: impl BufRead) -> Option<String> {
+    for line in reader.take(64 * 1024).lines() {
+        match serde_json::from_str::<Record>(&line.ok()?).ok()? {
+            Record::Participant(_) => continue,
+            Record::Message(Message::User(input)) => return Some(title(&input)),
+            _ => break,
+        }
+    }
+    None
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -112,6 +144,8 @@ fn read_tool_name<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<S
 
 #[derive(Default, Serialize, Deserialize, Debug)]
 pub struct AssistantMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant: Option<String>,
     pub display_name: String,
     pub text: String,
 }
@@ -130,6 +164,7 @@ fn read_assistant<'de, D: serde::Deserializer<'de>>(
     Ok(match Stored::deserialize(deserializer)? {
         Stored::Named(message) => message,
         Stored::Legacy(text) => AssistantMessage {
+            participant: None,
             display_name: "LANDLINE".to_owned(),
             text,
         },
@@ -141,6 +176,8 @@ pub enum Message {
     User(String),
     Assistant(#[serde(deserialize_with = "read_assistant")] AssistantMessage),
     Tool {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        participant: Option<String>,
         call: Call,
         output: String,
         failed: bool,
@@ -149,6 +186,14 @@ pub enum Message {
 }
 
 impl Message {
+    fn visible_to(&self, viewer: Option<&str>) -> bool {
+        match self {
+            Self::Tool { participant, .. } => participant.as_deref() == viewer,
+            Self::Notice(_) => viewer.is_none(),
+            Self::User(_) | Self::Assistant(_) => true,
+        }
+    }
+
     pub fn size(&self) -> usize {
         match self {
             Self::User(text) | Self::Notice(text) => text.len(),
@@ -161,12 +206,19 @@ impl Message {
 #[derive(Serialize, Deserialize)]
 enum Record {
     Message(Message),
-    Summary { through: usize, text: String },
+    Summary {
+        through: usize,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        participant: Option<String>,
+    },
+    Participant(Participant),
     Role(Option<String>),
 }
 
 #[derive(Default, Clone)]
 pub struct Snapshot {
+    pub viewer: Option<String>,
     pub through: usize,
     pub summary: String,
     pub messages: Vec<Arc<Message>>,
@@ -184,11 +236,9 @@ impl Journal {
         data.push(b'\n');
         if self.file.is_none() {
             if let Record::Message(Message::User(text)) = record {
-                self.header.title = text
-                    .chars()
-                    .take(100)
-                    .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
-                    .collect();
+                self.header.title = title(text);
+            } else if let Record::Participant(person) = record {
+                self.header.title = format!("With @{}", person.name);
             }
             let mut file = new_file(&self.path)?;
             file.try_lock()?;
@@ -211,18 +261,27 @@ impl Journal {
 pub struct History {
     journal: Journal,
     messages: Vec<Arc<Message>>,
+    participants: Vec<Participant>,
+    // Summary boundaries are indices into the complete journal. Each reader
+    // counts only visible bytes and has its own private summary.
+    windows: HashMap<Option<String>, Window>,
+}
+
+#[derive(Default)]
+struct Window {
     summary: String,
     through: usize,
     active_bytes: usize,
 }
 
 impl History {
-    pub fn new(root: &Path, id: Uuid, cwd: PathBuf) -> Self {
+    pub fn new(root: &Path, id: Uuid, cwd: PathBuf, kind: ChatKind) -> Self {
         Self::with_header(
             path(root, id),
             Header {
                 id,
                 cwd,
+                kind,
                 title: String::new(),
                 role: None,
             },
@@ -230,6 +289,10 @@ impl History {
     }
 
     fn with_header(path: PathBuf, header: Header) -> Self {
+        let mut windows = HashMap::new();
+        if header.kind == ChatKind::Normal {
+            windows.insert(None, Window::default());
+        }
         Self {
             journal: Journal {
                 path,
@@ -237,9 +300,8 @@ impl History {
                 file: None,
             },
             messages: Vec::new(),
-            summary: String::new(),
-            through: 0,
-            active_bytes: 0,
+            participants: Vec::new(),
+            windows,
         }
     }
 
@@ -252,7 +314,7 @@ impl History {
         let mut reader = BufReader::new(&mut file);
         let header = read_header(&mut reader)?;
         ensure!(
-            header.id == id && header.cwd == selected.cwd,
+            header.id == id && header.cwd == selected.cwd && header.kind == selected.kind,
             "The session changed since it was selected"
         );
         ensure!(
@@ -275,15 +337,30 @@ impl History {
                 break;
             }
             match serde_json::from_slice(&line).context("Invalid session record")? {
-                Record::Message(message) => history.messages.push(Arc::new(message)),
+                Record::Message(message) => {
+                    history.check_author(&message)?;
+                    history.messages.push(Arc::new(message));
+                }
                 Record::Role(role) => history.journal.header.role = role,
-                Record::Summary { through, text } => {
+                Record::Participant(person) => {
+                    history.check_participant(&person)?;
+                    history.register(person, Window::default());
+                }
+                Record::Summary {
+                    through,
+                    text,
+                    participant,
+                } => {
+                    let window = history
+                        .windows
+                        .get_mut(&participant)
+                        .context("Unknown summary owner")?;
                     ensure!(
-                        through <= history.messages.len(),
+                        through >= window.through && through <= history.messages.len(),
                         "Invalid summary position"
                     );
-                    history.through = through;
-                    history.summary = text;
+                    window.through = through;
+                    window.summary = text;
                 }
             }
         }
@@ -299,6 +376,46 @@ impl History {
 
     pub fn all(&self) -> &[Arc<Message>] {
         &self.messages
+    }
+
+    pub fn kind(&self) -> ChatKind {
+        self.journal.header.kind
+    }
+
+    pub fn participants(&self) -> &[Participant] {
+        &self.participants
+    }
+
+    fn check_participant(&self, person: &Participant) -> Result<()> {
+        ensure!(self.kind() == ChatKind::Group, "This is not a group chat");
+        if let Some(role) = &person.role {
+            role.validate()?;
+        }
+        validate_name(&person.name, &self.participants)
+    }
+
+    fn register(&mut self, person: Participant, window: Window) {
+        self.windows.insert(Some(person.name.clone()), window);
+        self.participants.push(person);
+    }
+
+    pub fn add_participant(&mut self, person: &Participant) -> Result<()> {
+        self.check_participant(person)?;
+        self.journal.write(&Record::Participant(person.clone()))?;
+        let mut window = Window::default();
+        window.recount(Some(&person.name), &self.messages);
+        self.register(person.clone(), window);
+        Ok(())
+    }
+
+    fn check_author(&self, message: &Message) -> Result<()> {
+        let author = match message {
+            Message::Assistant(answer) => &answer.participant,
+            Message::Tool { participant, .. } => participant,
+            Message::User(_) | Message::Notice(_) => return Ok(()),
+        };
+        ensure!(self.windows.contains_key(author), "Unknown message author");
+        Ok(())
     }
 
     pub fn role(&self) -> Option<&str> {
@@ -319,71 +436,113 @@ impl History {
         Ok(())
     }
 
-    pub fn updated_context(&self, through: usize) -> Option<Snapshot> {
-        (self.through != through).then(|| self.snapshot())
+    pub fn updated_context(&self, viewer: &Option<String>, through: usize) -> Option<Snapshot> {
+        (self.windows[viewer].through != through).then(|| self.snapshot(viewer))
     }
 
-    pub fn snapshot(&self) -> Snapshot {
+    pub fn snapshot(&self, viewer: &Option<String>) -> Snapshot {
+        self.snapshot_until(viewer, self.messages.len())
+    }
+
+    fn snapshot_until(&self, viewer: &Option<String>, end: usize) -> Snapshot {
+        let window = &self.windows[viewer];
         Snapshot {
-            through: self.through,
-            summary: self.summary.clone(),
-            messages: self.messages[self.through..].to_vec(),
+            viewer: viewer.clone(),
+            through: window.through,
+            summary: window.summary.clone(),
+            messages: self.messages[window.through..end]
+                .iter()
+                .filter(|message| message.visible_to(viewer.as_deref()))
+                .cloned()
+                .collect(),
         }
     }
 
     pub fn append(&mut self, message: Message) -> Result<Arc<Message>> {
+        self.check_author(&message)?;
         let record = Record::Message(message);
         self.journal.write(&record)?;
         let Record::Message(message) = record else {
             unreachable!()
         };
-        self.active_bytes += message.size();
+        let size = message.size();
+        for (viewer, window) in &mut self.windows {
+            if message.visible_to(viewer.as_deref()) {
+                window.active_bytes += size;
+            }
+        }
         let message = Arc::new(message);
         self.messages.push(message.clone());
         Ok(message)
     }
 
-    pub fn begin_summary(&self, threshold: usize, force: bool) -> Option<(usize, Snapshot)> {
-        if !force && self.active_bytes < threshold {
+    pub fn begin_summary(
+        &self,
+        viewer: &Option<String>,
+        threshold: usize,
+        force: bool,
+    ) -> Option<(usize, Snapshot)> {
+        let window = &self.windows[viewer];
+        if !force && window.active_bytes < threshold {
             return None;
         }
-        // Keep recent messages verbatim, including the most recent action. New
-        // arrivals can only extend this tail while the summary is in flight.
         let mut end = self.messages.len();
         if !force {
+            // Retain at least the latest visible message, even if a different
+            // participant made several tool calls after it.
             let mut retained = 0;
-            while end > self.through + 1 && retained < threshold / 5 {
+            let keep = (threshold / 5).max(1);
+            while end > window.through && retained < keep {
                 end -= 1;
-                retained += self.messages[end].size();
+                let message = &self.messages[end];
+                if message.visible_to(viewer.as_deref()) {
+                    retained += message.size();
+                }
             }
-            end = end.min(self.messages.len().saturating_sub(1));
         }
-        if end <= self.through {
+        if end <= window.through {
             return None;
         }
-        Some((
-            end,
-            Snapshot {
-                through: self.through,
-                summary: self.summary.clone(),
-                messages: self.messages[self.through..end].to_vec(),
-            },
-        ))
+        let snapshot = self.snapshot_until(viewer, end);
+        (!snapshot.messages.is_empty()).then_some((end, snapshot))
     }
 
-    pub fn finish_summary(&mut self, through: usize, text: String) -> Result<()> {
+    pub fn finish_summary(
+        &mut self,
+        viewer: &Option<String>,
+        through: usize,
+        text: String,
+    ) -> Result<()> {
         ensure!(!text.trim().is_empty(), "The summary was empty");
+        ensure!(
+            self.windows[viewer].through < through && through <= self.messages.len(),
+            "Invalid summary boundary"
+        );
         self.journal.write(&Record::Summary {
             through,
             text: text.clone(),
+            participant: viewer.clone(),
         })?;
-        self.summary = text;
-        self.through = through;
-        self.recount();
+        let window = self.windows.get_mut(viewer).unwrap();
+        window.summary = text;
+        window.through = through;
+        window.recount(viewer.as_deref(), &self.messages);
         Ok(())
     }
 
     fn recount(&mut self) {
-        self.active_bytes = self.messages[self.through..].iter().map(|m| m.size()).sum();
+        for (viewer, window) in &mut self.windows {
+            window.recount(viewer.as_deref(), &self.messages);
+        }
+    }
+}
+
+impl Window {
+    fn recount(&mut self, viewer: Option<&str>, messages: &[Arc<Message>]) {
+        self.active_bytes = messages[self.through..]
+            .iter()
+            .filter(|message| message.visible_to(viewer))
+            .map(|message| message.size())
+            .sum();
     }
 }

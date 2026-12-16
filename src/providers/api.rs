@@ -84,6 +84,7 @@ pub async fn ask(
                 call,
                 output,
                 failed,
+                ..
             } = message.as_ref()
             else {
                 bail!("Expected tool result");

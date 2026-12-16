@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::{
     config::Config,
     context::Instructions,
+    group::Participant,
     prompts, providers,
     roles::{Profile, Role},
     session::{AssistantMessage, History, Message, Snapshot},
@@ -66,6 +67,8 @@ pub struct Agent {
     pub env: Arc<Environment>,
     pub selection: providers::Selection,
     pub shells: Arc<Shells>,
+    pub participant: Option<String>,
+    trigger: Option<Arc<Message>>,
     role: Option<Arc<Role>>,
     history: Arc<Mutex<History>>,
     events: UnboundedSender<Event>,
@@ -95,10 +98,39 @@ impl Agent {
             selection,
             history: Arc::new(Mutex::new(history)),
             shells: Arc::default(),
+            participant: None,
+            trigger: None,
             role,
             summary: Arc::default(),
             events,
         }
+    }
+
+    // The journal and environment are shared. Each member gets its own shell
+    // handles, model selection, role instructions and summary job.
+    pub fn for_participant(&self, name: &str, selection: providers::Selection) -> Self {
+        Self {
+            env: self.env.clone(),
+            selection,
+            participant: Some(name.to_owned()),
+            trigger: None,
+            shells: Arc::default(),
+            summary: Arc::default(),
+            role: None,
+            history: self.history.clone(),
+            events: self.events.clone(),
+        }
+    }
+
+    pub fn register(&self, person: &Participant) -> Result<()> {
+        self.history.lock().unwrap().add_participant(person)
+    }
+
+    pub fn load_profile(&mut self, profile: Option<&Profile>) -> Result<()> {
+        self.role = profile
+            .map(|profile| Role::load(&self.env.root, profile.id()).map(Arc::new))
+            .transpose()?;
+        Ok(())
     }
 
     pub fn profile(&self) -> Option<&Profile> {
@@ -143,6 +175,7 @@ impl Agent {
 
     pub fn assistant_message(&self, text: String) -> AssistantMessage {
         AssistantMessage {
+            participant: self.participant.clone(),
             display_name: self.display_name(),
             text,
         }
@@ -166,8 +199,17 @@ impl Agent {
         Ok(message)
     }
 
+    pub fn post(&self, text: &str) -> Result<()> {
+        // Posting in a group must never start a model, even for compaction.
+        self.append(Message::User(text.to_owned()))?;
+        Ok(())
+    }
+
     fn append(&self, message: Message) -> Result<Arc<Message>> {
-        let message = self.history.lock().unwrap().append(message)?;
+        // Keep publication and the journal in the same order when a user
+        // posts during a group turn.
+        let mut history = self.history.lock().unwrap();
+        let message = history.append(message)?;
         self.emit(Event::Message(message.clone()));
         Ok(message)
     }
@@ -187,7 +229,10 @@ impl Agent {
         }
         let threshold = self.env.config.compact_after_bytes;
         let Some((through, snapshot)) =
-            self.history.lock().unwrap().begin_summary(threshold, force)
+            self.history
+                .lock()
+                .unwrap()
+                .begin_summary(&self.participant, threshold, force)
         else {
             return Compaction::Empty;
         };
@@ -196,6 +241,7 @@ impl Agent {
         let history = self.history.clone();
         let env = self.env.clone();
         let selection = self.selection.clone();
+        let viewer = self.participant.clone();
         let summary = Arc::downgrade(&self.summary);
         *job = Some(tokio::spawn(async move {
             let (system, request) = prompts::summary_request(&snapshot);
@@ -210,10 +256,17 @@ impl Agent {
                 return;
             }
             let outcome = response.and_then(|turn| match turn {
-                Turn::Answer(text) => history.lock().unwrap().finish_summary(through, text),
+                Turn::Answer(text) => history
+                    .lock()
+                    .unwrap()
+                    .finish_summary(&viewer, through, text),
                 Turn::Recorded | Turn::Declined => anyhow::bail!("Expected a summary"),
             });
             *current = None;
+            let outcome = match viewer {
+                Some(name) => outcome.with_context(|| format!("Summary for @{name}")),
+                None => outcome,
+            };
             let _ = events.send(Event::Compacted(outcome.map(|_| through)));
         }));
         Compaction::Started
@@ -232,15 +285,37 @@ impl Agent {
     }
 
     pub fn updated_context(&self, through: usize) -> Option<Snapshot> {
-        self.history.lock().unwrap().updated_context(through)
+        let mut context = self
+            .history
+            .lock()
+            .unwrap()
+            .updated_context(&self.participant, through)?;
+        if let Some(trigger) = &self.trigger {
+            prompts::focus(&mut context, trigger);
+        }
+        Some(context)
     }
 
-    pub async fn run(&self) -> Result<()> {
-        let system = prompts::system(&self.env.cwd, &self.env.instructions, self.role.as_deref());
+    pub async fn run(mut self, trigger: Option<Arc<Message>>) -> Result<()> {
+        self.trigger = trigger;
+        let mut system =
+            prompts::system(&self.env.cwd, &self.env.instructions, self.role.as_deref());
         self.activity("Thinking");
-        let context = self.history.lock().unwrap().snapshot();
+        if self.participant.is_some() {
+            self.compact(false);
+        }
+        let mut context = {
+            let history = self.history.lock().unwrap();
+            if let Some(name) = &self.participant {
+                prompts::group(&mut system, name, history.participants());
+            }
+            history.snapshot(&self.participant)
+        };
+        if let Some(trigger) = &self.trigger {
+            prompts::focus(&mut context, trigger);
+        }
         let turn =
-            providers::ask(&self.env, &self.selection, &system, &context, Some(self)).await?;
+            providers::ask(&self.env, &self.selection, &system, &context, Some(&self)).await?;
         if let Turn::Answer(text) = turn {
             ensure!(
                 !text.trim().is_empty(),

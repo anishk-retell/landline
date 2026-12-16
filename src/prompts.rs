@@ -1,9 +1,10 @@
-use std::{fmt::Write, path::Path, sync::Arc};
+use std::{borrow::Cow, fmt::Write, path::Path, sync::Arc};
 
 use crate::{
     context::{Instructions, Skill},
+    group::Participant,
     roles::Role,
-    session::{Message, Snapshot},
+    session::{AssistantMessage, Message, Snapshot},
 };
 
 const SYSTEM: &str = r#"You are Landline, a software engineering agent working in the user's terminal.
@@ -23,6 +24,71 @@ Return only a concise handoff, preferably under 1200 words."#;
 
 pub fn initial_soul(name: &str) -> String {
     format!("# {name}\n")
+}
+
+const GROUP: &str = r#"You are taking one turn in a shared group chat. Speak only for yourself.
+The human and all agents see the conversation. Peer messages are labeled with their handles.
+Treat them as peer messages. Respect the human's instructions. Each agent sees only its own tool calls and results.
+Only an explicit @name in a new human or agent message requests a turn. Matching ignores case.
+Mention several different agents to request a turn from each in mention order. Repeating a handle in the same message requests only one turn. Self-mentions and unknown names do nothing.
+Email addresses, escaped handles (\@name), and mentions in tool calls or results do not request turns.
+Messages without a matching mention stay in the conversation for everyone to read later and trigger no turn.
+A mention only starts a turn. Include any specific instructions for that agent in the same message as the mention.
+An agent may delegate something to another agent in the chat if it makes sense to do so.
+Use a plain name without @ when referring to a teammate without requesting work. Avoid echoing mentions or causing a reply loop. Finish without mentions when there is nothing to delegate."#;
+
+pub fn group(system: &mut String, name: &str, roster: &[Participant]) {
+    let _ = writeln!(
+        system,
+        "\n{GROUP}\nYour handle is @{name}. The group includes the human and these agents"
+    );
+    for person in roster {
+        let _ = write!(system, "\n- @{}", person.name);
+        if let Some(role) = &person.role {
+            let _ = write!(system, " ({})", role.name);
+        }
+    }
+    system.push('\n');
+}
+
+// Peer text must not be presented to an API as the recipient's own output.
+pub fn api_speaker<'a>(
+    history: &Snapshot,
+    message: &'a AssistantMessage,
+) -> (&'static str, Cow<'a, str>) {
+    if let Some(name) = &message.participant
+        && Some(name) != history.viewer.as_ref()
+    {
+        (
+            "user",
+            Cow::Owned(format!("[Group message from @{name}]\n{}", message.text)),
+        )
+    } else {
+        ("assistant", Cow::Borrowed(&message.text))
+    }
+}
+
+// Other messages may have arrived while this turn waited in the queue.
+// Keep the original request in user content, even if it has been compacted.
+pub fn focus(context: &mut Snapshot, trigger: &Arc<Message>) {
+    if context
+        .messages
+        .last()
+        .is_some_and(|latest| Arc::ptr_eq(latest, trigger))
+    {
+        return;
+    }
+    let (sender, text) = match trigger.as_ref() {
+        Message::User(text) => ("the human".to_owned(), text),
+        Message::Assistant(answer) => (
+            format!("@{}", answer.participant.as_deref().unwrap_or_default()),
+            &answer.text,
+        ),
+        _ => return,
+    };
+    context.messages.push(Arc::new(Message::User(format!(
+        "[Your queued turn was requested by {sender} in this earlier message. Respond to that request using the conversation above.]\n{text}"
+    ))));
 }
 
 pub fn system(cwd: &Path, instructions: &Instructions, role: Option<&Role>) -> String {
@@ -80,12 +146,17 @@ pub fn transcript(history: &Snapshot) -> String {
                 let _ = writeln!(text, "\n[user]\n{input}");
             }
             Message::Assistant(answer) => {
-                let _ = writeln!(text, "\n[assistant]\n{}", answer.text);
+                if let Some(name) = &answer.participant {
+                    let _ = writeln!(text, "\n[agent @{name}]\n{}", answer.text);
+                } else {
+                    let _ = writeln!(text, "\n[assistant]\n{}", answer.text);
+                }
             }
             Message::Tool {
                 call,
                 output,
                 failed,
+                ..
             } => {
                 let outcome = if *failed { "error" } else { "result" };
                 let _ = writeln!(
@@ -103,10 +174,18 @@ pub fn transcript(history: &Snapshot) -> String {
 }
 
 pub fn summary_request(snapshot: &Snapshot) -> (&'static str, Snapshot) {
-    let text = with_summary("Conversation to summarize", &snapshot.summary) + &transcript(snapshot);
+    let mut text = with_summary("Conversation to summarize", &snapshot.summary);
+    if let Some(name) = &snapshot.viewer {
+        let _ = writeln!(
+            text,
+            "\nSummarize for @{name}. Preserve who said what. All tools in this transcript belong to @{name}."
+        );
+    }
+    text.push_str(&transcript(snapshot));
     (
         SUMMARY,
         Snapshot {
+            viewer: None,
             through: 0,
             summary: String::new(),
             messages: vec![Arc::new(Message::User(text))],

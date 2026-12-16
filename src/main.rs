@@ -3,6 +3,7 @@ mod awake;
 mod config;
 mod context;
 mod controller;
+mod group;
 mod prompts;
 mod providers;
 mod roles;
@@ -66,6 +67,9 @@ async fn start(args: Args) -> Result<()> {
     if args.resume {
         listings.retain(|session| session.header.cwd == cwd);
     }
+    if let Some(kind) = args.kind {
+        listings.retain(|session| session.header.kind == kind);
+    }
 
     let mut terminal = ratatui::try_init()?;
     let _restore = Restore;
@@ -89,10 +93,10 @@ async fn start(args: Args) -> Result<()> {
                 cwd = header.cwd.clone();
                 *loaded
             }
-            ui::Choice::New => History::new(&root, id, cwd.clone()),
+            ui::Choice::New => History::new(&root, id, cwd.clone(), args.kind.unwrap_or_default()),
         }
     } else {
-        History::new(&root, id, cwd.clone())
+        History::new(&root, id, cwd.clone(), args.kind.unwrap_or_default())
     };
     drop(listings);
     let instructions = context::Instructions::discover(&home, &cwd);

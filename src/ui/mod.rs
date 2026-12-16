@@ -1,5 +1,6 @@
 mod commands;
 mod editor;
+mod group;
 mod picker;
 mod selectors;
 mod signin;
@@ -33,6 +34,7 @@ use transcript::Transcript;
 
 enum Overlay {
     Help,
+    Members { selected: usize },
     Selector(Selector),
     Skills { search: String, selected: usize },
 }
@@ -103,6 +105,10 @@ impl App {
     fn update(&mut self, update: Update) {
         match update {
             Update::Message(message) => self.transcript.messages.push(message),
+            Update::TurnStarted => {
+                self.started = Instant::now();
+                self.activity = "Thinking".into();
+            }
             Update::Notice(text) => self.transcript.note(text),
             Update::Activity(text) => {
                 self.activity = text.lines().next().unwrap_or_default().to_owned()
@@ -131,7 +137,7 @@ impl App {
             Dispatch::Chat => {}
         }
         match self.controller.submit(&input)? {
-            Submission::Started => {}
+            Submission::Accepted => {}
             Submission::TurnRunning => {
                 self.status = "Wait for this turn or press Esc to stop it".into();
                 return Ok(false);
@@ -143,8 +149,10 @@ impl App {
         }
         self.editor.remember(&input);
         self.transcript.scroll = 0;
-        self.started = Instant::now();
-        self.activity = "Thinking".into();
+        if self.controller.group().is_none() {
+            self.started = Instant::now();
+            self.activity = "Thinking".into();
+        }
         self.status.clear();
         self.editor.take();
         self.palette = Palette::default();
@@ -162,6 +170,7 @@ impl App {
             match (key.code, overlay) {
                 (Char('c'), _) if ctrl => {}
                 (_, Overlay::Selector(selector)) => selector.key(self, key)?,
+                (_, Overlay::Members { selected }) => self.members_key(selected, key),
                 (Esc | F(1), _) | (_, Overlay::Help) => {}
                 (
                     code,
@@ -195,13 +204,16 @@ impl App {
             }
             return Ok(false);
         }
-        if self.palette_key(key) {
+        if self.mention_key(key) || self.palette_key(key) {
             return Ok(false);
         }
         match key.code {
             Char('c') | Esc if self.controller.active() && (ctrl || key.code == Esc) => {
+                let group_turn = self.controller.group().is_some() && self.controller.running();
                 self.controller.interrupt();
-                if !self.controller.active() {
+                if group_turn {
+                    self.status = "Stopped the group and cleared pending turns".into();
+                } else if !self.controller.active() {
                     self.status = "Summary cancelled".into();
                 }
             }
@@ -223,6 +235,7 @@ impl App {
             }
             F(1) => self.overlay = Some(Overlay::Help),
             F(2) => self.overlay = Some(Overlay::skills()),
+            F(3) if self.controller.group().is_some() => self.open_members(),
             Enter if key.modifiers.is_empty() => return self.submit(),
             _ => {
                 self.palette = Palette::default();

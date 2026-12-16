@@ -10,7 +10,10 @@ use ratatui::{
 };
 
 use super::view::*;
-use crate::session::{History, Listing};
+use crate::{
+    group::ChatKind,
+    session::{History, Listing},
+};
 
 pub enum Choice {
     Resume(usize, Box<History>),
@@ -37,6 +40,8 @@ pub async fn pick(
                 let header = &listing.header;
                 filter.is_empty()
                     || header.title.to_lowercase().contains(&filter)
+                    || (header.kind == ChatKind::Group
+                        && ("group chat".starts_with(&filter) || filter == "gc"))
                     || header
                         .cwd
                         .to_string_lossy()
@@ -158,19 +163,22 @@ fn draw(
         let [body, time] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(10)]).areas(rect);
         let active = i == selected;
-        let heading = Line::from(vec![
-            if active {
-                " ▸ ".fg(ACCENT)
-            } else {
-                "   ".fg(MUTED)
-            },
+        let mut heading = Line::from(vec![if active {
+            " ▸ ".fg(ACCENT)
+        } else {
+            "   ".fg(MUTED)
+        }]);
+        if listing.header.kind == ChatKind::Group {
+            heading.push_span("GC  ".fg(IRIS).bold());
+        }
+        heading.push_span(
             listing
                 .header
                 .title
                 .clone()
                 .fg(if active { ACCENT } else { TEXT })
                 .bold(),
-        ]);
+        );
         let path = Line::from(format!("   {}", listing.header.cwd.display())).fg(MUTED);
         if active {
             frame.render_widget(Block::new().bg(PANEL), rect);

@@ -32,7 +32,8 @@ impl Api for OpenAI {
             match message.as_ref() {
                 Message::User(text) => input.push(json!({"role":"user", "content":text})),
                 Message::Assistant(message) => {
-                    input.push(json!({"role":"assistant", "content":message.text}))
+                    let (role, text) = prompts::api_speaker(snapshot, message);
+                    input.push(json!({"role":role, "content":text}))
                 }
                 Message::Notice(_) => {
                     input.push(json!({"role":"user","content":prompts::INTERRUPTED}))
@@ -41,6 +42,7 @@ impl Api for OpenAI {
                     call,
                     output,
                     failed,
+                    ..
                 } => {
                     input.push(json!({
                         "type":"function_call", "call_id":call.id,

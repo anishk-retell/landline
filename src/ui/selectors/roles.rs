@@ -56,7 +56,12 @@ impl RolePicker {
         let index = self.profiles.partition_point(|p| p.id() < profile.id());
         self.profiles.insert(index, profile);
         self.selected = index + 1;
-        app.status = "Role created    /model to select    Esc back".into();
+        app.status = if app.controller.group().is_some() {
+            "Role created    /add_participant to use it    Esc back"
+        } else {
+            "Role created    /model to select    Esc back"
+        }
+        .into();
         self.page = Page::View { role, scroll: 0 };
         Ok(())
     }

@@ -1,3 +1,4 @@
+mod add_participant;
 mod compact;
 mod context;
 mod help;
@@ -11,6 +12,7 @@ use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Overlay, selectors::Selector};
+use crate::group::ChatKind;
 
 pub(super) enum Dispatch {
     Chat,
@@ -24,6 +26,7 @@ pub(super) struct Command {
     aliases: &'static [&'static str],
     arguments: &'static str,
     completions: &'static [(&'static str, &'static str)],
+    scope: Option<ChatKind>,
     run: fn(&mut App, &[&str]) -> Result<Dispatch>,
 }
 
@@ -39,8 +42,19 @@ impl Command {
             aliases: &[],
             arguments: "",
             completions: &[],
+            scope: None,
             run,
         }
+    }
+
+    const fn only(mut self, kind: ChatKind) -> Self {
+        self.scope = Some(kind);
+        self
+    }
+
+    fn available(&self, app: &App) -> bool {
+        self.scope
+            .is_none_or(|kind| (kind == ChatKind::Group) == app.controller.group().is_some())
     }
 
     const fn arguments(mut self, arguments: &'static str) -> Self {
@@ -63,9 +77,10 @@ impl Command {
     }
 }
 
-pub(super) const COMMANDS: &[Command] = &[
+const COMMANDS: &[Command] = &[
+    add_participant::COMMAND.only(ChatKind::Group),
     provider::COMMAND,
-    model::COMMAND,
+    model::COMMAND.only(ChatKind::Normal),
     role::COMMAND,
     compact::COMMAND,
     skills::COMMAND,
@@ -94,10 +109,14 @@ pub(super) struct Suggestion<'a> {
 #[derive(Default)]
 pub(super) struct Palette {
     pub selected: usize,
-    dismissed: bool,
+    pub dismissed: bool,
 }
 
 impl App {
+    pub(super) fn commands(&self) -> impl Iterator<Item = &'static Command> {
+        COMMANDS.iter().filter(|command| command.available(self))
+    }
+
     pub(super) fn suggestions(&self) -> Vec<Suggestion<'_>> {
         if self.palette.dismissed || self.overlay.is_some() {
             return Vec::new();
@@ -108,6 +127,7 @@ impl App {
         if let Some((name, _)) = prefix.split_once(char::is_whitespace) {
             return lookup(name)
                 .into_iter()
+                .filter(|command| command.available(self))
                 .flat_map(|spec| spec.completions)
                 .filter(|(name, _)| name.starts_with(prefix))
                 .map(|(name, description)| Suggestion {
@@ -120,8 +140,8 @@ impl App {
         if prefix.contains('/') || lookup(prefix).is_some_and(|spec| spec.name != prefix) {
             return Vec::new();
         }
-        let builtins = COMMANDS
-            .iter()
+        let builtins = self
+            .commands()
             .filter(|s| s.name.starts_with(prefix))
             .map(|s| Suggestion {
                 name: s.name,
@@ -194,6 +214,17 @@ impl App {
             }
             bail!("Unknown command. Type / to list commands or use /skills.");
         };
+        if !command.available(self) {
+            if self.controller.group().is_some() {
+                bail!(
+                    "Each participant has its own model. Use /add_participant to invite an agent."
+                );
+            }
+            bail!(
+                "/{name} is available in group chats. Start one with {} gc.",
+                env!("CARGO_BIN_NAME")
+            );
+        }
         let args: Vec<_> = words.collect();
         if command.arguments.is_empty() && !args.is_empty() {
             bail!("/{name} takes no arguments");

@@ -4,8 +4,9 @@ use ratatui::prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::view::*;
+use super::{group, view::*};
 use crate::{
+    group::Participant,
     session::{AssistantMessage, Message},
     tools,
 };
@@ -41,7 +42,13 @@ impl Transcript {
         self.scroll = 0;
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, partial: &AssistantMessage) {
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        partial: &AssistantMessage,
+        roster: &[Participant],
+    ) {
         let width = usize::from(area.width.saturating_sub(3)).max(2);
         if self.width != width {
             self.width = width;
@@ -50,12 +57,12 @@ impl Transcript {
             self.last_height = 0;
         }
         for message in &self.messages[self.cached..] {
-            render(&mut self.lines, message, width, self.expanded);
+            render(&mut self.lines, message, width, self.expanded, roster);
         }
         self.cached = self.messages.len();
         let fixed = self.lines.len();
         if !partial.text.is_empty() {
-            assistant(&mut self.lines, partial, width);
+            assistant(&mut self.lines, partial, width, roster);
         }
         // While reading an older page, keep it anchored as more text arrives.
         if self.scroll > 0 && self.last_height > 0 {
@@ -77,16 +84,24 @@ impl Transcript {
     }
 }
 
-fn render(lines: &mut Vec<Line<'static>>, message: &Message, width: usize, expanded: bool) {
+fn render(
+    lines: &mut Vec<Line<'static>>,
+    message: &Message,
+    width: usize,
+    expanded: bool,
+    roster: &[Participant],
+) {
     match message {
         Message::User(text) => {
             lines.push(Line::from("  YOU").fg(IRIS).bold());
             for line in wrap(text, width) {
-                lines.push(Line::from(vec!["▎ ".fg(IRIS), line.fg(TEXT)]).bg(PANEL));
+                let mut spans = vec!["▎ ".fg(IRIS)];
+                spans.extend(group::highlight(&line, roster, Style::new().fg(TEXT)));
+                lines.push(Line::from(spans).bg(PANEL));
             }
             lines.push(Line::default());
         }
-        Message::Assistant(text) => assistant(lines, text, width),
+        Message::Assistant(text) => assistant(lines, text, width, roster),
         Message::Notice(text) => {
             for line in wrap(text, width) {
                 lines.push(Line::from(vec!["· ".fg(GOLD), line.fg(GOLD)]));
@@ -94,20 +109,22 @@ fn render(lines: &mut Vec<Line<'static>>, message: &Message, width: usize, expan
             lines.push(Line::default());
         }
         Message::Tool {
+            participant,
             call,
             output,
             failed,
         } => {
             let failed = *failed;
             let accent = if failed { CORAL } else { ACCENT };
-            let mut header = Line::from(vec![
-                if failed {
-                    "× ".fg(accent)
-                } else {
-                    "✓ ".fg(accent)
-                },
-                call.name.clone().fg(accent).bold(),
-            ]);
+            let mut header = Line::from(if failed {
+                "× ".fg(accent)
+            } else {
+                "✓ ".fg(accent)
+            });
+            if let Some(name) = participant {
+                header.push_span(format!("@{name}  ").fg(group::color(roster, name)));
+            }
+            header.push_span(call.name.clone().fg(accent).bold());
             let command = call.arguments["command"]
                 .as_str()
                 .filter(|_| call.name == tools::SHELL_COMMAND);
@@ -187,9 +204,21 @@ fn shell_command(
     }
 }
 
-fn assistant(lines: &mut Vec<Line<'static>>, message: &AssistantMessage, width: usize) {
-    for part in wrap(&message.display_name, width) {
-        lines.push(Line::from(format!("  {part}")).fg(ACCENT).bold());
+fn assistant(
+    lines: &mut Vec<Line<'static>>,
+    message: &AssistantMessage,
+    width: usize,
+    roster: &[Participant],
+) {
+    if let Some(name) = &message.participant {
+        lines.push(Line::from(vec![
+            format!("  @{name}").fg(group::color(roster, name)).bold(),
+            format!("   {}", message.display_name).fg(MUTED),
+        ]));
+    } else {
+        for part in wrap(&message.display_name, width) {
+            lines.push(Line::from(format!("  {part}")).fg(ACCENT).bold());
+        }
     }
     let mut fenced = false;
     for raw in message.text.lines() {
@@ -219,8 +248,12 @@ fn assistant(lines: &mut Vec<Line<'static>>, message: &AssistantMessage, width: 
                         spans.push(phrase.to_owned().fg(IRIS));
                     } else {
                         for (i, segment) in phrase.split("**").enumerate() {
-                            let span = segment.to_owned().fg(TEXT);
-                            spans.push(if i % 2 == 1 { span.bold() } else { span });
+                            let style = Style::new().fg(TEXT);
+                            spans.extend(group::highlight(
+                                segment,
+                                roster,
+                                if i % 2 == 1 { style.bold() } else { style },
+                            ));
                         }
                     }
                 }

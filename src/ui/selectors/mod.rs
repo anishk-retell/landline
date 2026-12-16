@@ -8,6 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use zeroize::Zeroizing;
 
 use super::{App, Overlay, signin::Login};
+use crate::group::{suggested_name, validate_name};
 use crate::providers::{Auth, Effort, Models, ProviderId};
 use crate::roles::Profile;
 use roles::{Page, RolePicker};
@@ -38,6 +39,15 @@ impl ModelDraft {
     }
 
     fn apply(&self, app: &mut App, profile: Option<&Profile>) -> Result<()> {
+        if let Some(group) = app.controller.group() {
+            app.overlay = Some(Overlay::Selector(Selector::Name {
+                draft: self.clone(),
+                profile: profile.cloned(),
+                value: String::new(),
+                suggestion: suggested_name(group.roster()),
+            }));
+            return Ok(());
+        }
         app.controller.select_model(
             self.provider,
             self.auth,
@@ -69,6 +79,12 @@ pub(super) enum Selector {
     },
     Effort(ModelDraft),
     Roles(RolePicker),
+    Name {
+        draft: ModelDraft,
+        profile: Option<Profile>,
+        value: String,
+        suggestion: String,
+    },
 }
 
 fn model_label(model: &str) -> &str {
@@ -80,6 +96,15 @@ fn model_label(model: &str) -> &str {
 }
 
 impl App {
+    pub(super) fn choose_model(&mut self) {
+        let current = self.controller.selection();
+        self.overlay = Some(Overlay::Selector(Selector::models(
+            self.controller.models(),
+            current.provider,
+            Some(&current.model),
+        )));
+    }
+
     pub(super) fn show_selection(&mut self) {
         let current = self.controller.selection();
         self.status = format!(
@@ -169,7 +194,7 @@ impl Selector {
         let text = Zeroizing::new(text);
         match self {
             Self::ApiKey { value, .. } => value.push_str(text.trim()),
-            Self::Custom { value, .. } => value.push_str(text.trim()),
+            Self::Custom { value, .. } | Self::Name { value, .. } => value.push_str(text.trim()),
             Self::Roles(picker) => picker.paste(&text),
             _ => {}
         }
@@ -197,6 +222,18 @@ impl Selector {
                     Some(Overlay::Selector(Self::providers(provider, Auth::ApiKey)))
                 }
                 Self::Roles(picker) => picker.back().map(Overlay::Selector),
+                Self::Name { draft, profile, .. } => {
+                    let mut picker = RolePicker::new(app)?;
+                    if picker.profiles.is_empty() {
+                        Some(Overlay::Selector(Self::Effort(draft)))
+                    } else {
+                        picker.selected = profile
+                            .and_then(|old| picker.profiles.iter().position(|p| p.id() == old.id()))
+                            .map_or(0, |i| i + 1);
+                        picker.page = Page::Choose(draft);
+                        Some(Overlay::Selector(Self::Roles(picker)))
+                    }
+                }
                 _ => None,
             };
             return Ok(());
@@ -302,6 +339,45 @@ impl Selector {
                 Ok(false) => {}
                 Err(error) => app.status = error.to_string(),
             },
+            Self::Name {
+                draft,
+                profile,
+                value,
+                suggestion,
+            } => {
+                if key.code == Enter {
+                    let entered = value.trim();
+                    let name = if entered.is_empty() {
+                        suggestion.as_str()
+                    } else {
+                        entered.strip_prefix('@').unwrap_or(entered)
+                    };
+                    let added = validate_name(name, app.controller.group().unwrap().roster())
+                        .and_then(|()| {
+                            app.controller.add_participant(
+                                name.to_owned(),
+                                draft.provider,
+                                draft.auth,
+                                &draft.model,
+                                draft.effort(),
+                                profile.clone(),
+                            )
+                        });
+                    match added {
+                        Ok(()) => {
+                            app.status = if app.viewport.width < 60 {
+                                format!("@{name} joined")
+                            } else {
+                                format!("@{name} joined   ·   Type @ to request a reply")
+                            };
+                            return Ok(());
+                        }
+                        Err(error) => app.status = format!("{error:#}"),
+                    }
+                } else {
+                    edit(value, key);
+                }
+            }
         }
         app.overlay = Some(Overlay::Selector(self));
         Ok(())

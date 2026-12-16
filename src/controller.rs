@@ -1,8 +1,12 @@
 // Session orchestration lives here. The terminal is a consumer of updates,
 // never the source of a partial response or a persisted message.
+mod group;
+
+pub use group::Group;
+
 use std::sync::Arc;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use tokio::{
     sync::mpsc::{self, UnboundedReceiver},
     task::JoinHandle,
@@ -12,6 +16,8 @@ use zeroize::Zeroizing;
 use crate::{
     agent::{Agent, Environment, Event},
     config::Args,
+    context::Invocation,
+    group::{ChatKind, Participant},
     providers::{Accounts, Auth, Effort, Models, ProviderId, Selection, VerifiedKey},
     roles::{self, Catalog, Profile, Role},
     session::{AssistantMessage, History, Message},
@@ -28,13 +34,14 @@ pub enum CompactionMode {
 }
 
 pub enum Submission {
-    Started,
+    Accepted,
     TurnRunning,
     Summarizing,
 }
 
 pub enum Update {
     Message(Arc<Message>),
+    TurnStarted,
     Activity(String),
     Compacted(Result<usize>),
     Notice(String),
@@ -42,6 +49,7 @@ pub enum Update {
 
 pub struct Controller {
     agent: Agent,
+    group: Option<Group>,
     accounts: Accounts,
     models: Models,
     state: Option<State>,
@@ -76,8 +84,14 @@ impl Controller {
         };
         let (models, selection) = Models::new(&env.config, args, &mut accounts, last_models)?;
         let (sender, events) = mpsc::unbounded_channel();
+        let roster = (history.kind() == ChatKind::Group).then(|| history.participants().to_vec());
+        let agent = Agent::new(env, selection, history, sender);
+        let group = roster
+            .map(|roster| Group::restore(&agent, roster, &accounts))
+            .transpose()?;
         Ok(Self {
-            agent: Agent::new(env, selection, history, sender),
+            agent,
+            group,
             accounts,
             models,
             state,
@@ -91,6 +105,41 @@ impl Controller {
 
     pub fn env(&self) -> &Environment {
         &self.agent.env
+    }
+
+    pub fn group(&self) -> Option<&Group> {
+        self.group.as_ref()
+    }
+
+    fn agents(&self) -> impl Iterator<Item = &Agent> {
+        self.group
+            .is_none()
+            .then_some(&self.agent)
+            .into_iter()
+            .chain(self.group.iter().flat_map(Group::agents))
+    }
+
+    pub fn add_participant(
+        &mut self,
+        name: String,
+        provider: ProviderId,
+        auth: Auth,
+        model: &str,
+        effort: Effort,
+        profile: Option<Profile>,
+    ) -> Result<()> {
+        let group = self.group.as_mut().context(concat!(
+            "Open a group chat with ",
+            env!("CARGO_BIN_NAME"),
+            " gc"
+        ))?;
+        let selection = Models::prepare(&self.accounts, provider, auth, model, effort)?;
+        let person = Participant::new(name, &selection, profile);
+        group.add(&self.agent, person, selection.clone())?;
+        // This is the starting point for the next picker. Existing members
+        // retain their own independent selection.
+        self.apply_selection(selection);
+        Ok(())
     }
 
     pub fn accounts(&self) -> &Accounts {
@@ -127,12 +176,11 @@ impl Controller {
 
     fn apply_selection(&mut self, selection: Selection) {
         self.models.remember(&mut self.accounts, &selection);
+        self.remember_model(&selection);
         self.agent.selection = selection;
-        self.remember_model();
     }
 
-    fn remember_model(&mut self) {
-        let selection = self.selection();
+    fn remember_model(&mut self, selection: &Selection) {
         if let Some(state) = &self.state
             && let Err(error) = state.remember_model(selection.provider, &selection.model)
         {
@@ -180,6 +228,9 @@ impl Controller {
         if self.selection().provider == provider {
             self.agent.selection.refresh_key(&self.accounts);
         }
+        if let Some(group) = &mut self.group {
+            group.refresh_keys(&self.accounts);
+        }
     }
 
     pub fn connect_subscription(&mut self, provider: ProviderId) {
@@ -191,7 +242,7 @@ impl Controller {
     }
 
     pub fn running(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.group.as_ref().is_some_and(|g| g.pending().len() > 0)
     }
 
     pub fn compaction(&self) -> Option<CompactionMode> {
@@ -206,24 +257,45 @@ impl Controller {
         if self.compaction == Some(CompactionMode::Sync) {
             return Ok(Submission::Summarizing);
         }
+        if self.group.is_some() {
+            self.agent.post(input)?;
+            return Ok(Submission::Accepted);
+        }
         if self.running() {
             return Ok(Submission::TurnRunning);
         }
         let skills = self.env().instructions.invocations(input)?;
         self.agent.refresh_role()?;
         self.agent.record(Message::User(input.to_owned()))?;
-        // Includes models chosen by --model or config. A later completion of
-        // this turn must not overwrite a more recent selection.
-        self.remember_model();
-        self.partial = self.agent.assistant_message(String::new());
-        let agent = self.agent.clone();
+        self.start(self.agent.clone(), skills, None);
+        Ok(Submission::Accepted)
+    }
+
+    fn start(&mut self, agent: Agent, skills: Vec<Invocation>, trigger: Option<Arc<Message>>) {
+        self.remember_model(&agent.selection);
+        self.partial = agent.assistant_message(String::new());
         self.job = Some(tokio::spawn(async move {
             for invocation in skills {
                 tools::explicit(&agent, invocation).await?;
             }
-            agent.run().await
+            agent.run(trigger).await
         }));
-        Ok(Submission::Started)
+    }
+
+    fn start_next(&mut self, updates: &mut Vec<Update>) {
+        let Some(group) = &mut self.group else { return };
+        while let Some(next) = group.next(&self.accounts) {
+            let ready = match next {
+                Ok(ready) => ready,
+                Err(error) => {
+                    updates.push(Update::Notice(format!("{error:#}")));
+                    continue;
+                }
+            };
+            self.start(ready.agent, ready.skills, Some(ready.trigger));
+            updates.push(Update::TurnStarted);
+            break;
+        }
     }
 
     pub fn compact(&mut self, mode: CompactionMode) -> Result<Compaction> {
@@ -231,7 +303,16 @@ impl Controller {
             !self.running() || mode == CompactionMode::Async,
             "A turn is running. Use /compact async or wait for it to finish."
         );
-        let outcome = self.agent.compact(true);
+        let mut outcome = Compaction::Empty;
+        for agent in self.agents() {
+            match agent.compact(true) {
+                Compaction::Started => outcome = Compaction::Started,
+                Compaction::Running if matches!(outcome, Compaction::Empty) => {
+                    outcome = Compaction::Running
+                }
+                _ => {}
+            }
+        }
         match outcome {
             Compaction::Started => self.compaction = Some(mode),
             // Join an automatic summary without starting a duplicate request.
@@ -242,9 +323,17 @@ impl Controller {
     }
 
     pub fn interrupt(&mut self) {
-        if let Some(job) = &self.job {
-            job.abort();
-        } else if self.agent.cancel_compaction() {
+        if self.running() {
+            if let Some(group) = &mut self.group {
+                group.cancel();
+            }
+            if let Some(job) = &self.job {
+                job.abort();
+            }
+        } else {
+            for agent in self.agents() {
+                agent.cancel_compaction();
+            }
             self.compaction = None;
         }
     }
@@ -254,6 +343,9 @@ impl Controller {
             match event {
                 Event::Delta(text) => self.partial.text.push_str(&text),
                 Event::Message(message) => {
+                    if let Some(group) = &mut self.group {
+                        group.observe(&message);
+                    }
                     if matches!(message.as_ref(), Message::Assistant(_)) {
                         self.partial.text.clear();
                     }
@@ -264,7 +356,7 @@ impl Controller {
                     self.compaction.get_or_insert(CompactionMode::Async);
                 }
                 Event::Compacted(result) => {
-                    if !self.agent.compacting() {
+                    if !self.agents().any(Agent::compacting) {
                         self.compaction = None;
                     }
                     updates.push(Update::Compacted(result));
@@ -278,6 +370,9 @@ impl Controller {
         let result = job.await;
         // A completed turn may still have deltas queued ahead of its final message.
         self.drain(updates);
+        if let Some(group) = &mut self.group {
+            group.finish();
+        }
         let error = match result {
             Ok(Ok(())) => {
                 // A silent turn can end without a final assistant message.
@@ -287,6 +382,10 @@ impl Controller {
             Ok(Err(e)) => format!("{e:#}"),
             Err(e) if e.is_cancelled() => "Turn interrupted".to_owned(),
             Err(e) => format!("Turn failed: {e}"),
+        };
+        let error = match &self.partial.participant {
+            Some(name) => format!("@{name} · {error}"),
+            None => error,
         };
         if let Err(e) = self
             .agent
@@ -308,6 +407,9 @@ impl Controller {
         if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             self.finish(&mut updates).await;
         }
+        if self.job.is_none() && self.compaction != Some(CompactionMode::Sync) {
+            self.start_next(&mut updates);
+        }
         updates
     }
 
@@ -316,10 +418,15 @@ impl Controller {
     }
 
     pub async fn close(&mut self) {
+        if let Some(group) = &mut self.group {
+            group.cancel();
+        }
         if let Some(job) = &self.job {
             job.abort();
             self.finish(&mut Vec::new()).await;
         }
-        self.agent.cancel_compaction();
+        for agent in self.agents() {
+            agent.cancel_compaction();
+        }
     }
 }

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use super::{Accounts, Auth, ProviderId, auth::Secret};
 use crate::config::{Args, Config};
 
-#[derive(Clone, Copy, Debug, Deserialize, ValueEnum, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, serde::Serialize, Deserialize, ValueEnum, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 #[value(rename_all = "lower")]
 pub enum Effort {
@@ -220,6 +220,18 @@ impl Models {
             "Connect {} with /provider",
             provider.name()
         );
+        Self::restore(accounts, provider, auth, model, effort)
+    }
+
+    // Restoring a roster does not require credentials. Account checks can still
+    // be running, and a missing connection can be fixed in the group with /provider.
+    pub fn restore(
+        accounts: &Accounts,
+        provider: ProviderId,
+        auth: Auth,
+        model: &str,
+        effort: Effort,
+    ) -> Result<Selection> {
         let settings = Settings::new(model, effort);
         settings.validate(provider)?;
         Selection::new(provider, auth, &settings, accounts)

@@ -9,10 +9,10 @@ Build with a current stable Rust toolchain on macOS or Linux.
 
 ```sh
 cargo build --release --locked
-./target/release/ll
+./target/release/lln
 ```
 
-To use `ll` from other projects, run `cargo install --path . --locked` and start
+To use `lln` from other projects, run `cargo install --path . --locked` and start
 it in the directory you want the agent to work in. **Use trusted projects and
 skills.** Shell commands, file writes, and skill commands run with your access
 and without confirmation.
@@ -29,10 +29,12 @@ launch with `--provider`, `--auth` and `--model`.
 | `claude` | `ANTHROPIC_API_KEY` | Sign in with [`claude auth login`](https://code.claude.com/docs/en/authentication) |
 
 ```sh
-ll --provider claude --auth subscription
-ll --provider openai --auth api-key
-ll --resume
-ll --resume-all
+lln --provider claude --auth subscription
+lln --provider openai --auth api-key
+lln gc
+lln gc --resume
+lln --resume
+lln --resume-all
 ```
 
 API keys use the provider APIs directly. Subscription mode needs a current
@@ -47,6 +49,7 @@ Landline's tools over a private local MCP connection.
 | ↑ / ↓ · PgUp / PgDn | Recall messages · scroll the transcript |
 | Ctrl+T | Toggle full tool arguments and results |
 | F1 · F2 | Open help · search skills |
+| F3 · `@` in a group | View members or invite an agent · complete a mention |
 | `/` · Tab | Browse commands and skills · complete the highlighted item |
 | Esc · Ctrl+D | Interrupt a turn · quit |
 
@@ -54,6 +57,48 @@ Tool calls appear between the messages that precede and follow them. For
 `shell_command`, the compact view shows up to two rows of the command. A
 `↵` marks a line break and `…` marks a shortened preview. Press Ctrl+T to see
 the original script, shell ID and output.
+
+### Group chats
+
+Start a group with `lln gc`. You begin alone and can post notes immediately.
+Use `/provider` to connect accounts, then `/add_participant` to choose a
+model, reasoning effort, optional role and name. Press Enter on the suggested
+name to accept it, or type your own. Names start with a letter or digit and
+can contain letters, digits, underscores and hyphens, up to 24 characters.
+Each name identifies one participant for the life of the group.
+
+Press **F3** to see the roster. Enter inserts the selected name into the
+draft and **A** invites another agent. Typing **@** anywhere in a message
+opens the mention menu. Use ↑ and ↓ to choose, Tab to complete, or Esc to
+close. Enter on an exact handle at the end of the draft sends the message.
+In the middle of a draft it completes the name and keeps you in the editor.
+The composer shows who will reply, or **Post only** when nobody will.
+
+| Message | What happens |
+| --- | --- |
+| `We need a migration plan.` | Everyone can read the note later. Nobody takes a turn. |
+| `@Pip draft the plan. @Mochi review it.` | Pip goes first. Mochi sees Pip's reply before reviewing. |
+| `@Pip check the index, then @pip check the query.` | Pip takes one turn for the whole message. |
+
+Matching ignores case. Include instructions alongside each mention. Agents
+can delegate with the same syntax. Each new message queues one turn per
+distinct recipient in mention order. Self-mentions, unknown names, email
+addresses and tool output do not request turns. Use a plain name or escape
+the at sign as `\@Pip` when referring to someone without inviting a reply.
+You can keep posting while an agent works. Esc stops the active turn and
+clears the queue once any open menu is closed.
+
+The local transcript shows everyone's messages and tool calls. Each agent
+receives the shared messages, its own tool history, and its own summary.
+Shell handles are separate. Participants share the project files and
+session workspace. Each role has its own `SOUL.md` and can use its role workspace.
+Manual `/compact` can make one summary request per participant. Automatic
+compaction runs for the agent taking a turn.
+
+Groups are marked **GC** in the resume picker. Use `lln gc --resume` or
+`lln gc --resume-all` to list groups only. Membership is saved as soon as
+you add someone. Resuming restores the roster and transcript without
+replaying old mentions. Reconnect missing accounts through `/provider`.
 
 ### Slash commands
 
@@ -63,7 +108,8 @@ Type `/` at the start of a message and keep typing to filter the menu. Use
 | Command | Action |
 | --- | --- |
 | `/provider` | Connect OpenAI or Claude with a subscription or API key. Signing in leaves the active model and provider unchanged. |
-| `/model` | Browse OpenAI and Claude models together. Choose a model, reasoning effort and optional role. |
+| `/model` | In a normal chat, choose a model, reasoning effort and optional role across providers. |
+| `/add_participant` | In a group chat, choose an agent's model, effort, optional role and name. |
 | `/role` | Browse roles, preview their instructions or create a role by name. |
 | `/compact` or `/compact sync` | Summarize the conversation and wait before sending another message. You can still draft a message or press Esc to cancel. |
 | `/compact async` | Summarize in the background while you continue chatting. Messages added during compaction are kept. |
@@ -118,9 +164,9 @@ Esc goes back without applying changes. If no roles exist, confirming effort
 finishes the selection. Direct commands like `/model gpt-5.4 high` keep the
 current role.
 
-Each session remembers its role. Landline loads `SOUL.md` when you select the
-role, resume the session or send a new message. Changes take effect on the
-next turn. Replies keep the name they were sent under, for example
+A normal chat remembers its role. A group remembers a separate role for
+each participant. Landline loads `SOUL.md` when you choose a role and reads
+it again before that agent's next turn. Replies keep the name they were sent under, for example
 **Code Reviewer · OpenAI · gpt-5.4**.
 
 The `get_role_workspace` tool creates a persistent directory for the active
@@ -137,7 +183,7 @@ discovered `SKILL.md` files from `.agents/skills`, `.codex/skills`,
 commands run at invocation time. All skills load into the current
 conversation, even when their frontmatter specifies `context: fork`.
 
-The first message starts a local transcript under `~/.landline/sessions/`.
+The first message or group invitation starts a local transcript under `~/.landline/sessions/`.
 Transcripts include tool arguments and output and can contain sensitive data.
 The `decline_to_respond` tool ends a turn silently. Landline keeps the user's
 message and any completed work, and omits the decline from the transcript
