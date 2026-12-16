@@ -63,7 +63,9 @@ impl Subscription for Claude {
                 } else if let Some(text) = value["result"].as_str() {
                     if output.reply.text.is_empty() {
                         output.reply.append(text);
-                    } else if !text.is_empty() {
+                    } else if !output.recorded && !text.is_empty() {
+                        // After a tool, the streamed tail is already separated
+                        // from earlier messages. Don't replace it with a recap.
                         output.reply.text = text.to_owned();
                     }
                 }

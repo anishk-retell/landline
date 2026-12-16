@@ -58,7 +58,7 @@ pub async fn run(agent: &Agent, args: &Value) -> Result<String> {
                 offset + lines as u64
             ));
         } else {
-            text.push_str("\n[Line truncated. Use submit_command to extract a byte range.]");
+            text.push_str("\n[Line truncated. Use shell_command to extract a byte range.]");
         }
     }
     Ok(text)

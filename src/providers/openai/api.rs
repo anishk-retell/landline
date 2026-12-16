@@ -109,6 +109,11 @@ impl Decoder for OpenAI {
                     reply.append(text);
                 }
             }
+            "response.output_item.added" if value["item"]["type"] == "function_call" => {
+                // Later text belongs after the tool. The completed response
+                // supplies the ordered items once the arguments are complete.
+                reply.recipient = None;
+            }
             "response.incomplete" => bail!(
                 "Incomplete response: {}",
                 value["response"]["incomplete_details"]["reason"]
@@ -117,9 +122,14 @@ impl Decoder for OpenAI {
                 let items = value["response"]["output"]
                     .as_array()
                     .context("Missing response output")?;
+                // Deltas are for live display. Rebuild the final segments from
+                // the ordered response without streaming those deltas twice.
+                if items.iter().any(|item| item["type"] == "message") {
+                    reply.text.clear();
+                }
                 for item in items {
                     if item["type"] == "function_call" {
-                        reply.calls.push(Call {
+                        reply.call(Call {
                             id: item["call_id"]
                                 .as_str()
                                 .context("Missing call ID")?
@@ -133,14 +143,13 @@ impl Decoder for OpenAI {
                             )?,
                         });
                     } else if item["type"] == "message"
-                        && reply.text.is_empty()
                         && let Some(content) = item["content"].as_array()
                     {
                         for block in content {
                             if let Some(text) =
                                 block["text"].as_str().or_else(|| block["refusal"].as_str())
                             {
-                                reply.append(text);
+                                reply.text.push_str(text);
                             }
                         }
                     }

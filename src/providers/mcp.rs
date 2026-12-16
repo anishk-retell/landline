@@ -30,7 +30,11 @@ pub fn bridge(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub async fn serve(listener: &UnixListener, agent: Option<&Agent>) -> Result<Turn> {
+pub async fn serve(
+    listener: &UnixListener,
+    agent: Option<&Agent>,
+    pending_text: impl Fn() -> String,
+) -> Result<Turn> {
     let Some(agent) = agent else {
         return std::future::pending().await;
     };
@@ -79,7 +83,8 @@ pub async fn serve(listener: &UnixListener, agent: Option<&Agent>) -> Result<Tur
                             .cloned()
                             .unwrap_or_else(|| json!({})),
                     };
-                    let results = match tools::execute(agent, String::new(), vec![call]).await? {
+                    let steps = vec![tools::Step::Text(pending_text()), tools::Step::Call(call)];
+                    let results = match tools::execute(agent, steps).await? {
                         tools::Outcome::Finished(turn) => return Ok(turn),
                         tools::Outcome::Results(results) => results,
                     };

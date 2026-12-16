@@ -36,6 +36,9 @@ pub enum Event {
 
 pub enum Turn {
     Answer(String),
+    // A CLI can complete immediately after its last tool. All of its text
+    // has already been recorded in the transcript.
+    Recorded,
     Declined,
 }
 
@@ -208,7 +211,7 @@ impl Agent {
             }
             let outcome = response.and_then(|turn| match turn {
                 Turn::Answer(text) => history.lock().unwrap().finish_summary(through, text),
-                Turn::Declined => anyhow::bail!("Expected a summary"),
+                Turn::Recorded | Turn::Declined => anyhow::bail!("Expected a summary"),
             });
             *current = None;
             let _ = events.send(Event::Compacted(outcome.map(|_| through)));

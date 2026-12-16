@@ -36,6 +36,7 @@ Keep Ratatui and Crossterm out of session and provider logic. Render the control
 
 - For a new tool, add `src/tools/<name>/lib.rs` and the action file alongside it. Define the name, schema, description and handler together. Declare the module and register its definition once in `TOOLS` in `src/tools/mod.rs`. Use `read_file` as an example. Related terminal tools share a directory.
 - API and MCP calls enter `tools::execute`. Explicit skill invocations enter `tools::explicit`. Both use the same dispatcher, including shell snippets embedded in skills. Keep any future permission checks at this shared boundary. All skills load into the current conversation.
+- Preserve the provider's order of assistant text and tool calls in `tools::Step`. For subscriptions, drain pending CLI text at each MCP call. The journal and live transcript use the same order. Keep command previews separate from the original arguments.
 - Turn-ending tools use `Action::Finish`. Inspect the whole batch before executing sibling calls or recording assistant text. A decline leaves the user message and completed work intact and adds no decline record or follow-up request.
 - For a slash command, add a file under `src/ui/commands/`. Define its `COMMAND`, aliases, argument syntax, completions and handler there. Declare the module and add the command to `COMMANDS` in `mod.rs`. Help, completion and dispatch share that list. Built-ins stay local. A skill with a conflicting name remains accessible through `$name`.
 

@@ -1,4 +1,6 @@
-use std::{env, fs::Permissions, os::unix::fs::PermissionsExt, path::Path, process::Stdio};
+use std::{
+    env, fs::Permissions, os::unix::fs::PermissionsExt, path::Path, process::Stdio, sync::Mutex,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use nix::{
@@ -104,33 +106,41 @@ pub async fn ask(
         stderr.read_to_end(&mut buffer).await?;
         Ok::<_, std::io::Error>(String::from_utf8_lossy(&buffer).trim().to_owned())
     };
+    // stdout carries assistant text while the MCP socket carries tool calls.
+    // Drain the current segment at each call, before the tool starts running.
+    let stream = Mutex::new(Output {
+        reply: Reply::new(agent),
+        ..Output::default()
+    });
+    let pending_text = || stream.lock().unwrap().take_pending();
     let read = async {
         let mut lines = BufReader::new(stdout).lines();
-        let mut stream = Output {
-            reply: Reply::new(agent),
-            ..Output::default()
-        };
         while let Some(line) = lines.next_line().await? {
+            let mut output = stream.lock().unwrap();
             match serde_json::from_str::<Value>(&line) {
-                Ok(value) => provider.cli_event(&mut stream, &value),
-                Err(_) if !line.trim().is_empty() => stream.error = Some(line),
+                Ok(value) => provider.cli_event(&mut output, &value),
+                Err(_) if !line.trim().is_empty() => output.error = Some(line),
                 _ => {}
             }
         }
-        Ok::<_, std::io::Error>(stream)
+        Ok::<_, std::io::Error>(())
     };
-    let (sent, output, errors, status) = tokio::select! {
+    let (sent, read_result, errors, status) = tokio::select! {
+        // If both channels are ready, collect the preceding text first.
+        biased;
+        result = async { tokio::join!(send, read, errors, child.wait()) } => result,
         // A silent turn ends the ephemeral CLI here. Returning drops the process
         // group before the CLI can request a follow-up completion.
-        result = mcp::serve(&listener, agent) => {
+        result = mcp::serve(&listener, agent, pending_text) => {
             return result.context("Landline tool connection failed");
         }
-        result = async { tokio::join!(send, read, errors, child.wait()) } => result,
     };
     let status = status?;
-    let output = output?;
+    read_result?;
+    let output = stream.into_inner().unwrap();
     let errors = errors?;
-    if !status.success() || output.failed || output.reply.text.is_empty() {
+    let no_answer = !output.recorded && output.reply.text.is_empty();
+    if !status.success() || output.failed || no_answer {
         let detail = output
             .error
             .as_deref()
@@ -140,13 +150,25 @@ pub async fn ask(
     }
     sent.context("Could not send the transcript to the CLI")?;
     ensure!(output.done, "{program} exited without completing the turn");
+    if output.recorded && output.reply.text.trim().is_empty() {
+        return Ok(Turn::Recorded);
+    }
     Ok(Turn::Answer(output.reply.text))
 }
 
 #[derive(Default)]
 pub struct Output<'a> {
     pub(super) reply: Reply<'a>,
+    pub(super) recorded: bool,
     pub(super) error: Option<String>,
     pub(super) failed: bool,
     pub(super) done: bool,
+}
+
+impl Output<'_> {
+    fn take_pending(&mut self) -> String {
+        let text = std::mem::take(&mut self.reply.text);
+        self.recorded |= !text.trim().is_empty();
+        text
+    }
 }

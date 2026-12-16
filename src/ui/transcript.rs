@@ -100,18 +100,35 @@ fn render(lines: &mut Vec<Line<'static>>, message: &Message, width: usize, expan
         } => {
             let failed = *failed;
             let accent = if failed { CORAL } else { ACCENT };
-            let detail = tools::detail(call, Some(output));
-            lines.push(Line::from(vec![
+            let mut header = Line::from(vec![
                 if failed {
                     "× ".fg(accent)
                 } else {
                     "✓ ".fg(accent)
                 },
                 call.name.clone().fg(accent).bold(),
-                format!("  {}", detail.lines().next().unwrap_or_default()).fg(MUTED),
-            ]));
+            ]);
+            let command = call.arguments["command"]
+                .as_str()
+                .filter(|_| call.name == tools::SHELL_COMMAND);
+            if let Some(command) = command {
+                if expanded {
+                    shell_command(lines, header, command, width, true);
+                } else {
+                    shell_command(lines, header, &tools::detail(call, None), width, false);
+                }
+            } else {
+                let detail = tools::detail(call, Some(output));
+                if let Some(first) = detail.lines().next() {
+                    header.push_span(format!("  {first}").fg(MUTED));
+                }
+                lines.push(header);
+            }
             if expanded && let Some(arguments) = call.arguments.as_object() {
                 for (key, value) in arguments {
+                    if command.is_some() && key == "command" {
+                        continue;
+                    }
                     let text = value
                         .as_str()
                         .map(str::to_owned)
@@ -135,6 +152,38 @@ fn render(lines: &mut Vec<Line<'static>>, message: &Message, width: usize, expan
                 }
             }
         }
+    }
+}
+
+fn shell_command(
+    lines: &mut Vec<Line<'static>>,
+    mut header: Line<'static>,
+    command: &str,
+    width: usize,
+    expanded: bool,
+) {
+    // On narrow terminals let the command use the whole next row.
+    if expanded || header.width() + 22 > width {
+        lines.push(header);
+        header = Line::from("│ ".fg(EDGE));
+    } else {
+        header.push_span("  ");
+    }
+    header.push_span("$ ".fg(IRIS));
+    let indent = header.width();
+    let available = (width + 2).saturating_sub(indent).max(2);
+    let mut rows = wrap(command, available).into_iter();
+    header.push_span(rows.next().unwrap_or_default().fg(TEXT));
+    lines.push(header);
+    if expanded {
+        for row in rows {
+            lines.push(Line::from(vec!["│   ".fg(EDGE), row.fg(TEXT)]));
+        }
+    } else if let Some(mut row) = rows.next() {
+        if rows.len() > 0 {
+            row.push('…');
+        }
+        lines.push(Line::from(vec![" ".repeat(indent).into(), row.fg(TEXT)]));
     }
 }
 

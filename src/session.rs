@@ -94,8 +94,20 @@ fn read_header(reader: &mut impl BufRead) -> Result<Header> {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Call {
     pub id: String,
+    #[serde(deserialize_with = "read_tool_name")]
     pub name: String,
     pub arguments: Value,
+}
+
+// Normalize old calls for both the transcript and future provider requests.
+// The original journal stays intact.
+fn read_tool_name<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Ok(if name == "submit_command" {
+        crate::tools::SHELL_COMMAND.to_owned()
+    } else {
+        name
+    })
 }
 
 #[derive(Default, Serialize, Deserialize, Debug)]

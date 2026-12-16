@@ -15,6 +15,7 @@ use crate::{
     config::Config,
     prompts,
     session::{Call, Snapshot},
+    tools::Step,
 };
 
 pub use auth::{Accounts, Auth, VerifiedKey, login_command, signed_in};
@@ -65,7 +66,9 @@ pub trait Provider: auth::Authentication + api::Api + subscription::Subscription
 pub struct Reply<'a> {
     recipient: Option<&'a Agent>,
     pub text: String,
-    pub calls: Vec<Call>,
+    // Completed text and calls in provider order. Only the current text
+    // segment is pending, including the final answer after the last tool.
+    steps: Vec<Step>,
     // Provider wire items replayed only within the current tool loop.
     replay: Vec<serde_json::Value>,
 }
@@ -80,9 +83,23 @@ impl<'a> Reply<'a> {
 
     fn append(&mut self, delta: &str) {
         self.text.push_str(delta);
-        if let Some(agent) = self.recipient {
+        // Don't display text from beyond a tool before its result is visible.
+        if self.steps.is_empty()
+            && let Some(agent) = self.recipient
+        {
             agent.delta(delta);
         }
+    }
+
+    fn flush_text(&mut self) {
+        if !self.text.is_empty() {
+            self.steps.push(Step::Text(std::mem::take(&mut self.text)));
+        }
+    }
+
+    fn call(&mut self, call: Call) {
+        self.flush_text();
+        self.steps.push(Step::Call(call));
     }
 }
 

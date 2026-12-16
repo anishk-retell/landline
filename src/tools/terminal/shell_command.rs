@@ -6,9 +6,11 @@ use crate::{
     tools::{Action, Tool, string},
 };
 
+pub const NAME: &str = "shell_command";
+
 pub fn definition() -> Tool {
     Tool::new(
-        "submit_command",
+        NAME,
         "Run a command in a previously started shell. Working directory and environment persist. Returns the exit code and combined stdout/stderr. Use non-interactive commands.",
         json!({
             "shell_id":{"type":"string"},
@@ -17,6 +19,18 @@ pub fn definition() -> Tool {
         &["shell_id", "command"],
         Action::Run(|agent, args, _| Box::pin(run(agent, args))),
     )
+    .describe(|call, _| {
+        // A script often starts with just "(" or a variable assignment.
+        // Keep line breaks visible without inventing new shell operators.
+        call.arguments["command"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ↵ ")
+    })
 }
 
 pub async fn run(agent: &Agent, args: &Value) -> Result<String> {

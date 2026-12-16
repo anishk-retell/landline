@@ -30,7 +30,7 @@ mod terminal;
 #[path = "write_file/lib.rs"]
 mod write_file;
 
-pub use terminal::Shells;
+pub use terminal::{Shells, shell_command::NAME as SHELL_COMMAND};
 
 #[derive(Clone, Copy)]
 enum Source {
@@ -83,7 +83,7 @@ impl Tool {
 static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     vec![
         terminal::start_shell::definition(),
-        terminal::submit_command::definition(),
+        terminal::shell_command::definition(),
         read_file::definition(),
         write_file::definition(),
         get_session_workspace::definition(),
@@ -182,22 +182,32 @@ pub enum Outcome {
     Results(Vec<Arc<Message>>),
 }
 
+pub enum Step {
+    Text(String),
+    Call(Call),
+}
+
 // Inspect the whole batch before recording text or running sibling calls.
 // Both direct APIs and the subscription bridge use the same turn semantics.
-pub async fn execute(agent: &Agent, text: String, calls: Vec<Call>) -> Result<Outcome> {
-    for call in &calls {
-        if let Some(tool) = lookup(&call.name)
+pub async fn execute(agent: &Agent, steps: Vec<Step>) -> Result<Outcome> {
+    for step in &steps {
+        if let Step::Call(call) = step
+            && let Some(tool) = lookup(&call.name)
             && let Action::Finish(finish) = tool.action
         {
             return Ok(Outcome::Finished(finish()));
         }
     }
-    if !text.is_empty() {
-        agent.record(Message::Assistant(agent.assistant_message(text)))?;
-    }
-    let mut results = Vec::with_capacity(calls.len());
-    for call in calls {
-        results.push(run_one(agent, call, Source::Model).await?);
+    let mut results = Vec::new();
+    for step in steps {
+        match step {
+            Step::Text(text) => {
+                if !text.is_empty() {
+                    agent.record(Message::Assistant(agent.assistant_message(text)))?;
+                }
+            }
+            Step::Call(call) => results.push(run_one(agent, call, Source::Model).await?),
+        }
     }
     Ok(Outcome::Results(results))
 }

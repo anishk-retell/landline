@@ -10,7 +10,7 @@ use crate::{
         api::{Api, Decoder},
     },
     session::{Call, Message, Snapshot},
-    tools::Tool,
+    tools::{Step, Tool},
 };
 
 fn push(messages: &mut Vec<Value>, role: &str, block: Value) {
@@ -156,7 +156,7 @@ impl Decoder for Stream {
                         call.arguments = serde_json::from_str(&self.arguments)
                             .context("Invalid tool arguments")?;
                     }
-                    reply.calls.push(call);
+                    reply.call(call);
                 }
             }
             "message_delta" => {
@@ -168,11 +168,14 @@ impl Decoder for Stream {
             }
             "message_stop" => {
                 ensure!(self.call.is_none(), "Incomplete Claude tool call");
-                if !reply.calls.is_empty() {
-                    if !reply.text.is_empty() {
-                        reply.replay.push(json!({"type":"text","text":reply.text}));
-                    }
-                    reply.replay.extend(reply.calls.iter().map(tool_use));
+                if !reply.steps.is_empty() {
+                    reply.flush_text();
+                    reply
+                        .replay
+                        .extend(reply.steps.iter().map(|step| match step {
+                            Step::Text(text) => json!({"type":"text","text":text}),
+                            Step::Call(call) => tool_use(call),
+                        }));
                 }
                 return Ok(true);
             }

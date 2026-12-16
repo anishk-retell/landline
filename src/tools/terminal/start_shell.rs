@@ -11,7 +11,7 @@ use crate::{
 pub fn definition() -> Tool {
     Tool::new(
         "start_shell",
-        "Start a persistent non-interactive POSIX shell. Optional cwd is relative to the project. Returns a shell_id for submit_command.",
+        "Start a persistent non-interactive POSIX shell. Optional cwd is relative to the project. Returns a shell_id for shell_command.",
         json!({
             "cwd":{"type":"string"}
         }),

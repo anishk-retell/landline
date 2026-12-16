@@ -292,7 +292,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
         "Delete before cursor, after cursor or word",
     ),
     ("PgUp / PgDn", "Scroll conversation"),
-    ("Ctrl+T", "Expand or collapse tool results"),
+    ("Ctrl+T", "Expand or collapse tool arguments and results"),
     ("F2", "Find a skill and insert it"),
     ("$name / /name", "Invoke a skill with optional arguments"),
     ("/ · Tab", "Browse and complete commands or skills"),

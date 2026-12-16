@@ -45,10 +45,15 @@ Landline's tools over a private local MCP connection.
 | --- | --- |
 | Enter · Ctrl+J | Send a message · insert a newline |
 | ↑ / ↓ · PgUp / PgDn | Recall messages · scroll the transcript |
-| Ctrl+T | Toggle full tool results |
+| Ctrl+T | Toggle full tool arguments and results |
 | F1 · F2 | Open help · search skills |
 | `/` · Tab | Browse commands and skills · complete the highlighted item |
 | Esc · Ctrl+D | Interrupt a turn · quit |
+
+Tool calls appear between the messages that precede and follow them. For
+`shell_command`, the compact view shows up to two rows of the command. A
+`↵` marks a line break and `…` marks a shortened preview. Press Ctrl+T to see
+the original script, shell ID and output.
 
 ### Slash commands
 

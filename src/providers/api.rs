@@ -63,8 +63,8 @@ pub async fn ask(
     let mut through = snapshot.through;
     let mut body = build(snapshot);
     loop {
-        let reply = exchange(&env.http, provider, key.trim(), &body, agent).await?;
-        if reply.calls.is_empty() {
+        let mut reply = exchange(&env.http, provider, key.trim(), &body, agent).await?;
+        if reply.steps.is_empty() {
             return Ok(Turn::Answer(reply.text));
         }
         let agent = agent.context("Unexpected tool call during summary")?;
@@ -73,7 +73,8 @@ pub async fn ask(
             body = build(&context);
             through = context.through;
         }
-        let messages = match tools::execute(agent, reply.text, reply.calls).await? {
+        reply.flush_text();
+        let messages = match tools::execute(agent, reply.steps).await? {
             tools::Outcome::Finished(turn) => return Ok(turn),
             tools::Outcome::Results(messages) => messages,
         };
