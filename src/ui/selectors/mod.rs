@@ -1,3 +1,4 @@
+mod roles;
 mod view;
 
 pub(super) use view::draw;
@@ -7,7 +8,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use zeroize::Zeroizing;
 
 use super::{App, Overlay, signin::Login};
-use crate::providers::{Auth, Models, ProviderId};
+use crate::providers::{Auth, Effort, Models, ProviderId};
+use crate::roles::Profile;
+use roles::{Page, RolePicker};
 
 pub(super) struct ModelChoice {
     provider: ProviderId,
@@ -18,6 +21,32 @@ pub(super) struct ModelChoice {
 impl ModelChoice {
     fn cli_default(&self) -> bool {
         self.model.as_deref() == Some("")
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ModelDraft {
+    provider: ProviderId,
+    auth: Auth,
+    model: String,
+    selected: usize,
+}
+
+impl ModelDraft {
+    fn effort(&self) -> Effort {
+        self.provider.backend().efforts(&self.model)[self.selected]
+    }
+
+    fn apply(&self, app: &mut App, profile: Option<&Profile>) -> Result<()> {
+        app.controller.select_model(
+            self.provider,
+            self.auth,
+            &self.model,
+            self.effort(),
+            profile,
+        )?;
+        app.show_selection();
+        Ok(())
     }
 }
 
@@ -38,12 +67,8 @@ pub(super) enum Selector {
         provider: ProviderId,
         value: String,
     },
-    Effort {
-        provider: ProviderId,
-        auth: Auth,
-        model: String,
-        selected: usize,
-    },
+    Effort(ModelDraft),
+    Roles(RolePicker),
 }
 
 fn model_label(model: &str) -> &str {
@@ -58,9 +83,8 @@ impl App {
     pub(super) fn show_selection(&mut self) {
         let current = self.controller.selection();
         self.status = format!(
-            "{} · {} · {} effort · {}",
-            current.provider.name(),
-            model_label(&current.model),
+            "{}  /  {} effort · {}",
+            self.controller.display_name(),
             current.effort.name(),
             current.auth.label()
         );
@@ -133,12 +157,12 @@ impl Selector {
         } else {
             0
         };
-        Self::Effort {
+        Self::Effort(ModelDraft {
             provider,
             auth,
             model: model.to_owned(),
             selected,
-        }
+        })
     }
 
     pub fn paste(&mut self, text: String) {
@@ -146,6 +170,7 @@ impl Selector {
         match self {
             Self::ApiKey { value, .. } => value.push_str(text.trim()),
             Self::Custom { value, .. } => value.push_str(text.trim()),
+            Self::Roles(picker) => picker.paste(&text),
             _ => {}
         }
     }
@@ -158,9 +183,9 @@ impl Selector {
         let accounts = app.controller.accounts();
         if key.code == Esc {
             app.overlay = match self {
-                Self::Effort {
+                Self::Effort(ModelDraft {
                     provider, model, ..
-                } => Some(Overlay::Selector(Self::models(
+                }) => Some(Overlay::Selector(Self::models(
                     models,
                     provider,
                     Some(&model),
@@ -171,6 +196,7 @@ impl Selector {
                 Self::ApiKey { provider, .. } => {
                     Some(Overlay::Selector(Self::providers(provider, Auth::ApiKey)))
                 }
+                Self::Roles(picker) => picker.back().map(Overlay::Selector),
                 _ => None,
             };
             return Ok(());
@@ -244,12 +270,13 @@ impl Selector {
                     edit(value, key);
                 }
             }
-            Self::Effort {
-                provider,
-                auth,
-                model,
-                selected,
-            } => {
+            Self::Effort(draft) => {
+                let ModelDraft {
+                    provider,
+                    auth,
+                    model,
+                    selected,
+                } = draft;
                 let efforts = provider.backend().efforts(model);
                 select_index(selected, efforts.len(), key.code);
                 if matches!(key.code, Left | Right) && accounts.can_change_auth(*provider, model) {
@@ -260,12 +287,21 @@ impl Selector {
                     };
                 }
                 if key.code == Enter {
-                    app.controller
-                        .select_model(*provider, *auth, model, efforts[*selected])?;
-                    app.show_selection();
+                    let mut picker = RolePicker::new(app)?;
+                    if picker.profiles.is_empty() && app.controller.profile().is_none() {
+                        draft.apply(app, None)?;
+                    } else {
+                        picker.page = Page::Choose(draft.clone());
+                        app.overlay = Some(Overlay::Selector(Self::Roles(picker)));
+                    }
                     return Ok(());
                 }
             }
+            Self::Roles(picker) => match picker.key(app, key) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) => app.status = error.to_string(),
+            },
         }
         app.overlay = Some(Overlay::Selector(self));
         Ok(())

@@ -20,6 +20,8 @@ pub struct Header {
     pub id: Uuid,
     pub cwd: PathBuf,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
 }
 
 pub struct Listing {
@@ -96,10 +98,36 @@ pub struct Call {
     pub arguments: Value,
 }
 
+#[derive(Default, Serialize, Deserialize, Debug)]
+pub struct AssistantMessage {
+    pub display_name: String,
+    pub text: String,
+}
+
+// Older sessions stored only the answer text. Their original model is
+// unknown, so keep their old label even after a different model is selected.
+fn read_assistant<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<AssistantMessage, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Named(AssistantMessage),
+        Legacy(String),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Named(message) => message,
+        Stored::Legacy(text) => AssistantMessage {
+            display_name: "LANDLINE".to_owned(),
+            text,
+        },
+    })
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Message {
     User(String),
-    Assistant(String),
+    Assistant(#[serde(deserialize_with = "read_assistant")] AssistantMessage),
     Tool {
         call: Call,
         output: String,
@@ -111,7 +139,8 @@ pub enum Message {
 impl Message {
     pub fn size(&self) -> usize {
         match self {
-            Self::User(text) | Self::Assistant(text) | Self::Notice(text) => text.len(),
+            Self::User(text) | Self::Notice(text) => text.len(),
+            Self::Assistant(message) => message.text.len(),
             Self::Tool { call, output, .. } => output.len() + call.arguments.to_string().len(),
         }
     }
@@ -121,6 +150,7 @@ impl Message {
 enum Record {
     Message(Message),
     Summary { through: usize, text: String },
+    Role(Option<String>),
 }
 
 #[derive(Default, Clone)]
@@ -182,6 +212,7 @@ impl History {
                 id,
                 cwd,
                 title: String::new(),
+                role: None,
             },
         )
     }
@@ -233,6 +264,7 @@ impl History {
             }
             match serde_json::from_slice(&line).context("Invalid session record")? {
                 Record::Message(message) => history.messages.push(Arc::new(message)),
+                Record::Role(role) => history.journal.header.role = role,
                 Record::Summary { through, text } => {
                     ensure!(
                         through <= history.messages.len(),
@@ -251,6 +283,24 @@ impl History {
 
     pub fn all(&self) -> &[Arc<Message>] {
         &self.messages
+    }
+
+    pub fn role(&self) -> Option<&str> {
+        self.journal.header.role.as_deref()
+    }
+
+    pub fn set_role(&mut self, role: Option<&str>) -> Result<()> {
+        if self.role() == role {
+            return Ok(());
+        }
+        // The first message creates the journal. Subsequent role changes are
+        // metadata and never count toward messages or summary boundaries.
+        let role = role.map(str::to_owned);
+        if self.journal.file.is_some() {
+            self.journal.write(&Record::Role(role.clone()))?;
+        }
+        self.journal.header.role = role;
+        Ok(())
     }
 
     pub fn updated_context(&self, through: usize) -> Option<Snapshot> {

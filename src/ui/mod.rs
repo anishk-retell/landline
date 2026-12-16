@@ -16,7 +16,7 @@ use std::{
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures_util::StreamExt;
-use ratatui::DefaultTerminal;
+use ratatui::{DefaultTerminal, layout::Rect};
 use tokio::time;
 
 use crate::{
@@ -59,7 +59,7 @@ struct App {
     controller: Controller,
     transcript: Transcript,
     editor: Editor,
-    editor_width: usize,
+    viewport: Rect,
     overlay: Option<Overlay>,
     started: Instant,
     palette: Palette,
@@ -85,7 +85,7 @@ impl App {
             controller,
             editor,
             transcript,
-            editor_width: 80,
+            viewport: Rect::default(),
             overlay: None,
             palette: Palette::default(),
             login: None,
@@ -94,6 +94,10 @@ impl App {
             activity: String::new(),
             status: String::new(),
         }
+    }
+
+    fn editor_width(&self) -> usize {
+        self.viewport.width.saturating_sub(6) as usize
     }
 
     fn update(&mut self, update: Update) {
@@ -222,7 +226,7 @@ impl App {
             Enter if key.modifiers.is_empty() => return self.submit(),
             _ => {
                 self.palette = Palette::default();
-                self.editor.key(key, self.editor_width);
+                self.editor.key(key, self.editor_width());
             }
         }
         Ok(false)

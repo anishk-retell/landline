@@ -2,6 +2,7 @@ use std::{fmt::Write, path::Path, sync::Arc};
 
 use crate::{
     context::{Instructions, Skill},
+    roles::Role,
     session::{Message, Snapshot},
 };
 
@@ -20,8 +21,19 @@ Keep the user's goals, constraints and corrections, decisions, relevant paths, c
 open questions, and exact next steps. Integrate the prior summary, remove stale details, and omit secrets (unless relevant).
 Return only a concise handoff, preferably under 1200 words."#;
 
-pub fn system(cwd: &Path, instructions: &Instructions) -> String {
+pub fn initial_soul(name: &str) -> String {
+    format!("# {name}\n")
+}
+
+pub fn system(cwd: &Path, instructions: &Instructions, role: Option<&Role>) -> String {
     let mut prompt = format!("{SYSTEM}\nSession directory: {}\n", cwd.display());
+    if let Some(role) = role {
+        let _ = writeln!(
+            prompt,
+            "\nYour active role is {}. Use get_role_workspace for files that should persist across sessions for this role.\nRole instructions from SOUL.md\n{}",
+            role.profile.name, role.soul
+        );
+    }
     for (path, text) in &instructions.files {
         let _ = writeln!(prompt, "\nInstructions from {}\n{text}", path.display());
     }
@@ -68,7 +80,7 @@ pub fn transcript(history: &Snapshot) -> String {
                 let _ = writeln!(text, "\n[user]\n{input}");
             }
             Message::Assistant(answer) => {
-                let _ = writeln!(text, "\n[assistant]\n{answer}");
+                let _ = writeln!(text, "\n[assistant]\n{}", answer.text);
             }
             Message::Tool {
                 call,

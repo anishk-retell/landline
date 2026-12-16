@@ -44,10 +44,10 @@ impl Api for Claude {
                 Message::User(text) => {
                     push(&mut messages, "user", json!({"type":"text","text":text}));
                 }
-                Message::Assistant(text) => push(
+                Message::Assistant(message) => push(
                     &mut messages,
                     "assistant",
-                    json!({"type":"text","text":text}),
+                    json!({"type":"text","text":message.text}),
                 ),
                 Message::Notice(_) => push(
                     &mut messages,

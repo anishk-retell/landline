@@ -5,6 +5,7 @@ mod context;
 mod controller;
 mod prompts;
 mod providers;
+mod roles;
 mod session;
 mod tools;
 mod ui;

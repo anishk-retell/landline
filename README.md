@@ -58,7 +58,8 @@ Type `/` at the start of a message and keep typing to filter the menu. Use
 | Command | Action |
 | --- | --- |
 | `/provider` | Connect OpenAI or Claude with a subscription or API key. Signing in leaves the active model and provider unchanged. |
-| `/model` | Browse OpenAI and Claude models together. Choose a model and confirm its reasoning effort to switch. |
+| `/model` | Browse OpenAI and Claude models together. Choose a model, reasoning effort and optional role. |
+| `/role` | Browse roles, preview their instructions or create a role by name. |
 | `/compact` or `/compact sync` | Summarize the conversation and wait before sending another message. You can still draft a message or press Esc to cancel. |
 | `/compact async` | Summarize in the background while you continue chatting. Messages added during compaction are kept. |
 | `/context` · `/skills` | List instruction files or browse installed skills. |
@@ -82,6 +83,32 @@ the active conversation context with the chosen provider. Model choices apply
 to this run. For persistent defaults, edit `~/.landline/config.toml`, including
 `openai_reasoning_effort` and `claude_reasoning_effort`. The value `default`
 lets the provider choose effort.
+
+### Roles
+
+Open `/role` and choose **Create role…**, or type `/role create Code Reviewer`.
+Landline creates `~/.landline/code-reviewer/` with two files. `role_config.toml`
+stores just the original name. `SOUL.md` starts with that name as a heading.
+Edit `SOUL.md` directly to describe how the role should work. In `/role`,
+select a name and press Enter to view the file and its location.
+
+Directory names use lowercase letters and numbers with hyphens between words.
+Names that map to the same directory cannot overwrite an existing role.
+
+Creating or viewing a role leaves the active conversation unchanged. To use
+one, open `/model`, choose a model and effort, then select a role or **No role**.
+Esc goes back without applying changes. If no roles exist, confirming effort
+finishes the selection. Direct commands like `/model gpt-5.4 high` keep the
+current role.
+
+Each session remembers its role. Landline loads `SOUL.md` when you select the
+role, resume the session or send a new message. Changes take effect on the
+next turn. Replies keep the name they were sent under, for example
+**Code Reviewer · OpenAI · gpt-5.4**.
+
+The `get_role_workspace` tool creates a persistent directory for the active
+role, such as `~/.landline/role_workspaces/code-reviewer/`. Sessions using
+the same role share this directory. Session cleanup leaves it in place.
 
 ### Skills and sessions
 

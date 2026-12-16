@@ -160,9 +160,9 @@ impl Models {
         &self.0[&provider]
     }
 
-    pub fn select_named(
-        &mut self,
-        accounts: &mut Accounts,
+    pub fn prepare_named(
+        &self,
+        accounts: &Accounts,
         current: ProviderId,
         model: &str,
         effort: Effort,
@@ -181,12 +181,11 @@ impl Models {
                 .context("Specify a model ID for this provider")?,
             _ => model,
         };
-        self.select(accounts, provider, auth, model, effort)
+        Self::prepare(accounts, provider, auth, model, effort)
     }
 
-    pub fn select(
-        &mut self,
-        accounts: &mut Accounts,
+    pub fn prepare(
+        accounts: &Accounts,
         provider: ProviderId,
         auth: Auth,
         model: &str,
@@ -199,10 +198,14 @@ impl Models {
         );
         let settings = Settings::new(model, effort);
         settings.validate(provider)?;
-        let selection = Selection::new(provider, auth, &settings, accounts)?;
-        // Commit only once the provider, model, effort and account are valid.
-        self.0.insert(provider, settings);
-        accounts.prefer(provider, auth);
-        Ok(selection)
+        Selection::new(provider, auth, &settings, accounts)
+    }
+
+    pub fn remember(&mut self, accounts: &mut Accounts, selection: &Selection) {
+        self.0.insert(
+            selection.provider,
+            Settings::new(&selection.model, selection.effort),
+        );
+        accounts.prefer(selection.provider, selection.auth);
     }
 }

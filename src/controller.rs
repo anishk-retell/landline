@@ -13,7 +13,8 @@ use crate::{
     agent::{Agent, Environment, Event},
     config::Args,
     providers::{Accounts, Auth, Effort, Models, ProviderId, Selection, VerifiedKey},
-    session::{History, Message},
+    roles::{self, Catalog, Profile, Role},
+    session::{AssistantMessage, History, Message},
     tools,
 };
 
@@ -45,7 +46,7 @@ pub struct Controller {
     events: UnboundedReceiver<Event>,
     job: Option<JoinHandle<Result<()>>>,
     compaction: Option<CompactionMode>,
-    partial: String,
+    partial: AssistantMessage,
 }
 
 impl Controller {
@@ -60,7 +61,7 @@ impl Controller {
             events,
             job: None,
             compaction: None,
-            partial: String::new(),
+            partial: AssistantMessage::default(),
         })
     }
 
@@ -80,26 +81,55 @@ impl Controller {
         &self.agent.selection
     }
 
+    pub fn profile(&self) -> Option<&Profile> {
+        self.agent.profile()
+    }
+
+    pub fn display_name(&self) -> String {
+        self.agent.display_name()
+    }
+
+    pub fn roles(&self) -> Result<Catalog> {
+        roles::discover(&self.env().root)
+    }
+
+    pub fn create_role(&self, name: &str) -> Result<Profile> {
+        Profile::create(&self.env().root, name)
+    }
+
+    pub fn view_role(&self, profile: &Profile) -> Result<Role> {
+        Role::load(&self.env().root, profile.id())
+    }
+
+    fn apply_selection(&mut self, selection: Selection) {
+        self.models.remember(&mut self.accounts, &selection);
+        self.agent.selection = selection;
+    }
+
     pub fn select_model(
         &mut self,
         provider: ProviderId,
         auth: Auth,
         model: &str,
         effort: Effort,
+        profile: Option<&Profile>,
     ) -> Result<()> {
-        self.agent.selection =
-            self.models
-                .select(&mut self.accounts, provider, auth, model, effort)?;
+        // Complete all fallible validation and journal work before changing
+        // the model or the preferred connection for this provider.
+        let selection = Models::prepare(&self.accounts, provider, auth, model, effort)?;
+        self.agent.set_role(profile)?;
+        self.apply_selection(selection);
         Ok(())
     }
 
     pub fn select_named_model(&mut self, model: &str, effort: Effort) -> Result<()> {
-        self.agent.selection = self.models.select_named(
-            &mut self.accounts,
+        let selection = self.models.prepare_named(
+            &self.accounts,
             self.agent.selection.provider,
             model,
             effort,
         )?;
+        self.apply_selection(selection);
         Ok(())
     }
 
@@ -122,7 +152,7 @@ impl Controller {
         self.accounts.connect_subscription(provider);
     }
 
-    pub fn partial(&self) -> &str {
+    pub fn partial(&self) -> &AssistantMessage {
         &self.partial
     }
 
@@ -146,7 +176,9 @@ impl Controller {
             return Ok(Submission::TurnRunning);
         }
         let skills = self.env().instructions.invocations(input)?;
+        self.agent.refresh_role()?;
         self.agent.record(Message::User(input.to_owned()))?;
+        self.partial = self.agent.assistant_message(String::new());
         let agent = self.agent.clone();
         self.job = Some(tokio::spawn(async move {
             for invocation in skills {
@@ -183,10 +215,10 @@ impl Controller {
     fn drain(&mut self, updates: &mut Vec<Update>) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Delta(text) => self.partial.push_str(&text),
+                Event::Delta(text) => self.partial.text.push_str(&text),
                 Event::Message(message) => {
                     if matches!(message.as_ref(), Message::Assistant(_)) {
-                        self.partial.clear();
+                        self.partial.text.clear();
                     }
                     updates.push(Update::Message(message));
                 }
@@ -212,7 +244,7 @@ impl Controller {
         let error = match result {
             Ok(Ok(())) => {
                 // A silent turn can end without a final assistant message.
-                self.partial.clear();
+                self.partial.text.clear();
                 return;
             }
             Ok(Err(e)) => format!("{e:#}"),

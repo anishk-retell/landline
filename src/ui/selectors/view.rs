@@ -3,11 +3,40 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Paragraph},
 };
 
-use super::{Selector, model_label};
+use super::{ModelDraft, Page, Selector, model_label};
 use crate::{
     providers::{Auth, Effort},
-    ui::{App, view::*},
+    roles::Role,
+    ui::{App, transcript::wrap, view::*},
 };
+
+const WIDTH: u16 = 74;
+// Four rows of margins, one spacer and one line of controls.
+const PANEL_ROWS: u16 = 6;
+
+fn preview_lines(app: &App, role: &Role) -> Vec<Line<'static>> {
+    let width = app.viewport.width.min(WIDTH).saturating_sub(4).max(2) as usize;
+    let path = role.profile.soul_path(&app.controller.env().root);
+    let mut lines: Vec<_> = wrap(&path.to_string_lossy(), width)
+        .into_iter()
+        .map(|text| Line::from(text).fg(ACCENT))
+        .collect();
+    lines.push(Line::default());
+    lines.extend(
+        wrap(&role.soul, width)
+            .into_iter()
+            .map(|text| Line::from(text).fg(TEXT)),
+    );
+    lines
+}
+
+pub(super) fn preview_bounds(app: &App, role: &Role) -> (usize, usize) {
+    let height = app.viewport.height.saturating_sub(PANEL_ROWS) as usize;
+    (
+        height,
+        preview_lines(app, role).len().saturating_sub(height),
+    )
+}
 
 fn row(name: &str, detail: &str, selected: bool, active: bool) -> Line<'static> {
     let primary = if selected { ACCENT } else { TEXT };
@@ -34,6 +63,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
     let accounts = app.controller.accounts();
     let mut lines = Vec::new();
     let mut index = 0;
+    let mut scroll = None;
     let mut help = "↑↓ select    Enter choose    Esc back";
     let title = match selector {
         Selector::Providers { choices, selected } => {
@@ -112,12 +142,12 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
             help = "Enter choose effort    Ctrl+U clear    Esc back";
             format!("{} · Custom model", provider.name())
         }
-        Selector::Effort {
+        Selector::Effort(ModelDraft {
             provider,
             auth,
             model,
             selected,
-        } => {
+        }) => {
             index = *selected;
             for (i, &effort) in provider.backend().efforts(model).iter().enumerate() {
                 let desc = match effort {
@@ -138,9 +168,11 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                         && current.effort == effort,
                 ));
             }
-            if accounts.can_change_auth(*provider, model) {
-                help = "↑↓ effort    ←→ connection    Enter apply    Esc back";
-            }
+            help = if accounts.can_change_auth(*provider, model) {
+                "↑↓ effort    ←→ connection    Enter confirm effort    Esc back"
+            } else {
+                "↑↓ select    Enter confirm effort    Esc back"
+            };
             format!(
                 "Reasoning effort · {} · {} · {}",
                 provider.name(),
@@ -148,9 +180,62 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 model_label(model)
             )
         }
+        Selector::Roles(picker) => match &picker.page {
+            Page::Browse | Page::Choose(_) => {
+                index = picker.selected;
+                let active = app.controller.profile().map(|p| p.id());
+                let title = if let Page::Choose(draft) = &picker.page {
+                    lines.push(row("No role", "", index == 0, active.is_none()));
+                    help = "↑↓ select    Enter apply    Esc back to effort";
+                    format!(
+                        "Role · {} · {} · {} · {}",
+                        draft.provider.name(),
+                        model_label(&draft.model),
+                        draft.effort().name(),
+                        draft.auth.label(),
+                    )
+                } else {
+                    lines.push(row("+ Create role…", "", index == 0, false));
+                    help = "Enter open    N create    /model assigns a role    Esc close";
+                    "Roles".to_owned()
+                };
+                for (i, profile) in picker.profiles.iter().enumerate() {
+                    lines.push(row(
+                        &profile.name,
+                        profile.id(),
+                        i + 1 == index,
+                        active == Some(profile.id()),
+                    ));
+                }
+                title
+            }
+            Page::Create(name) => {
+                lines.push(Line::from(vec![
+                    "❯ ".fg(ACCENT),
+                    if name.is_empty() {
+                        "Enter a role name".fg(MUTED)
+                    } else {
+                        name.clone().fg(TEXT)
+                    },
+                    "▏".fg(ACCENT),
+                ]));
+                lines.push(Line::from("Edit SOUL.md directly to customize this role.").fg(MUTED));
+                help = "Enter create    Ctrl+U clear    Esc back";
+                "New role".to_owned()
+            }
+            Page::View {
+                role,
+                scroll: offset,
+            } => {
+                scroll = Some(*offset);
+                lines = preview_lines(app, role);
+                help = "↑↓ scroll    Edit the file directly    /model to select    Esc back";
+                format!("{} · SOUL.md", role.profile.name)
+            }
+        },
     };
-    let w = area.width.min(74);
-    let h = area.height.min(lines.len() as u16 + 6);
+    let w = area.width.min(WIDTH);
+    let h = (lines.len() + PANEL_ROWS as usize).min(area.height as usize) as u16;
     let panel = Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
@@ -174,14 +259,26 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
     ])
     .areas(inner);
     let visible = list.height as usize;
-    let offset = index
-        .saturating_sub(visible / 2)
+    let offset = scroll
+        .unwrap_or_else(|| index.saturating_sub(visible / 2))
         .min(lines.len().saturating_sub(visible));
-    frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), list);
+    frame.render_widget(
+        Paragraph::new(
+            lines
+                .into_iter()
+                .skip(offset)
+                .take(visible)
+                .collect::<Vec<_>>(),
+        ),
+        list,
+    );
     let hint = if !app.status.is_empty()
         && matches!(
             selector,
-            Selector::ApiKey { .. } | Selector::Custom { .. } | Selector::Models { .. }
+            Selector::ApiKey { .. }
+                | Selector::Custom { .. }
+                | Selector::Models { .. }
+                | Selector::Roles(_)
         ) {
         Line::from(app.status.as_str()).fg(GOLD)
     } else {

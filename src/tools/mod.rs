@@ -17,6 +17,8 @@ use crate::{
 mod decline_to_respond;
 #[path = "get_global_workspace/lib.rs"]
 mod get_global_workspace;
+#[path = "get_role_workspace/lib.rs"]
+mod get_role_workspace;
 #[path = "get_session_workspace/lib.rs"]
 mod get_session_workspace;
 #[path = "load_skill/lib.rs"]
@@ -85,6 +87,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         read_file::definition(),
         write_file::definition(),
         get_session_workspace::definition(),
+        get_role_workspace::definition(),
         get_global_workspace::definition(),
         load_skill::definition(),
         decline_to_respond::definition(),
@@ -190,7 +193,7 @@ pub async fn execute(agent: &Agent, text: String, calls: Vec<Call>) -> Result<Ou
         }
     }
     if !text.is_empty() {
-        agent.record(Message::Assistant(text))?;
+        agent.record(Message::Assistant(agent.assistant_message(text)))?;
     }
     let mut results = Vec::with_capacity(calls.len());
     for call in calls {

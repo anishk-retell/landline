@@ -31,7 +31,9 @@ impl Api for OpenAI {
         for message in &snapshot.messages {
             match message.as_ref() {
                 Message::User(text) => input.push(json!({"role":"user", "content":text})),
-                Message::Assistant(text) => input.push(json!({"role":"assistant", "content":text})),
+                Message::Assistant(message) => {
+                    input.push(json!({"role":"assistant", "content":message.text}))
+                }
                 Message::Notice(_) => {
                     input.push(json!({"role":"user","content":prompts::INTERRUPTED}))
                 }

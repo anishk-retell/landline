@@ -2,6 +2,7 @@ use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
+use unicode_width::UnicodeWidthStr;
 
 use super::{
     App, Overlay,
@@ -50,26 +51,18 @@ pub fn brand() -> Span<'static> {
 fn header(frame: &mut Frame, area: Rect, app: &App) {
     let env = app.controller.env();
     let selection = app.controller.selection();
-    let auth = selection.auth.label();
-    let model = if selection.model.is_empty() {
-        "default"
-    } else {
-        &selection.model
-    };
-    let effort = selection.effort.name();
-    let meta = if area.width < 44 {
-        selection.provider.name().to_owned()
-    } else if area.width < 76 {
-        format!("{model} · {effort}")
-    } else {
-        format!(
-            "{}  /  {model}  ·  {effort}  ·  {auth}",
-            selection.provider.name()
-        )
-    };
+    let mut meta = app.controller.display_name();
+    let details = format!(
+        "   /   {} · {}",
+        selection.effort.name(),
+        selection.auth.label()
+    );
+    if meta.width() + details.width() + 32 <= usize::from(area.width) {
+        meta.push_str(&details);
+    }
     let [left, right] = Layout::horizontal([
         Constraint::Fill(1),
-        Constraint::Length((meta.chars().count() as u16).min(area.width.saturating_sub(17))),
+        Constraint::Length(meta.width().min(usize::from(area.width.saturating_sub(17))) as u16),
     ])
     .areas(area);
     let dir = env.cwd.file_name().unwrap_or_default().to_string_lossy();
@@ -99,7 +92,7 @@ fn landing(frame: &mut Frame, area: Rect, app: &App) {
         Line::default(),
         Line::from(format!(
             "{} instruction files   ·   {} skills",
-            instructions.files.len(),
+            instructions.files.len() + usize::from(app.controller.profile().is_some()),
             instructions.skills.len()
         ))
         .fg(MUTED),
@@ -158,8 +151,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if area.width < 20 || area.height < 9 {
         return;
     }
-    app.editor_width = area.width.saturating_sub(6) as usize;
-    let input = app.editor.layout(app.editor_width);
+    app.viewport = area;
+    let input = app.editor.layout(app.editor_width());
     let height = (input.rows.len().min(8) as u16).min(area.height / 3);
     let [top, history, state, compose, hints] = Layout::vertical([
         Constraint::Length(if area.height < 14 { 1 } else { 3 }),
@@ -170,7 +163,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ])
     .areas(area);
     header(frame, top, app);
-    if app.transcript.messages.is_empty() && app.controller.partial().is_empty() {
+    if app.transcript.messages.is_empty() && app.controller.partial().text.is_empty() {
         landing(frame, history, app);
     } else {
         app.transcript
@@ -311,6 +304,16 @@ const SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 fn modal(frame: &mut Frame, area: Rect, app: &App, overlay: &Overlay) {
+    // Help can use the outer vertical margins on a 24-row terminal.
+    let area = if matches!(overlay, Overlay::Help) {
+        Rect {
+            x: area.x,
+            width: area.width,
+            ..frame.area()
+        }
+    } else {
+        area
+    };
     let width = area.width.min(78);
     let height = match overlay {
         Overlay::Help => area

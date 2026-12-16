@@ -5,7 +5,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::view::*;
-use crate::{session::Message, tools};
+use crate::{
+    session::{AssistantMessage, Message},
+    tools,
+};
 
 #[derive(Default)]
 pub struct Transcript {
@@ -38,7 +41,7 @@ impl Transcript {
         self.scroll = 0;
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, partial: &str) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, partial: &AssistantMessage) {
         let width = usize::from(area.width.saturating_sub(3)).max(2);
         if self.width != width {
             self.width = width;
@@ -51,7 +54,7 @@ impl Transcript {
         }
         self.cached = self.messages.len();
         let fixed = self.lines.len();
-        if !partial.is_empty() {
+        if !partial.text.is_empty() {
             assistant(&mut self.lines, partial, width);
         }
         // While reading an older page, keep it anchored as more text arrives.
@@ -132,10 +135,12 @@ fn render(lines: &mut Vec<Line<'static>>, message: &Message, width: usize, expan
     }
 }
 
-fn assistant(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
-    lines.push(Line::from("  LANDLINE").fg(ACCENT).bold());
+fn assistant(lines: &mut Vec<Line<'static>>, message: &AssistantMessage, width: usize) {
+    for part in wrap(&message.display_name, width) {
+        lines.push(Line::from(format!("  {part}")).fg(ACCENT).bold());
+    }
     let mut fenced = false;
-    for raw in text.lines() {
+    for raw in message.text.lines() {
         if let Some(lang) = raw.trim_start().strip_prefix("```") {
             fenced = !fenced;
             lines.push(Line::from(format!("  ── {lang}")).fg(MUTED));
@@ -173,7 +178,7 @@ fn assistant(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
 }
 
 // Wrap once per message/width instead of walking the complete history every frame.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for raw in text.split('\n') {
         let clean = raw.replace('\t', "    ");

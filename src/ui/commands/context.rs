@@ -7,19 +7,23 @@ pub(super) const COMMAND: Command =
 
 fn run(app: &mut App, _: &[&str]) -> Result<Dispatch> {
     let env = app.controller.env();
-    let files = env
+    let mut files = env
         .instructions
         .files
         .iter()
         .map(|(path, _)| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
+        .collect::<Vec<_>>();
+    if let Some(profile) = app.controller.profile() {
+        files.push(profile.soul_path(&env.root).display().to_string());
+    }
     app.transcript.note(format!(
-        "Session {}\n{}\n{} instruction files · {} skills\n{files}",
+        "Session {}\n{}\n{}\n{} instruction files · {} skills\n{}",
         env.id,
         env.cwd.display(),
-        env.instructions.files.len(),
-        env.instructions.skills.len()
+        app.controller.display_name(),
+        files.len(),
+        env.instructions.skills.len(),
+        files.join("\n")
     ));
     Ok(Dispatch::Handled)
 }

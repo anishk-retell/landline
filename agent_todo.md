@@ -15,21 +15,21 @@
     - Read file 
     - Write file 
     - Get Session Workspace (just creates a directory in ~/.landline/session_workspaces/ that the agent can use for session-wide scripts, docs, memories, etc/. This directory should be cleaned up along with sessions).
-    - Get Role Workspace (creates and returns ~/.landline/role_workspaces/)
+    - Get Role Workspace (creates and returns ~/.landline/role_workspaces/) (FINISHED)
     - Get Global Workspace (creates and reutrns ~/.landline/global_workspace/ this workspace is shared by all sessions and persists forever. It can be used for persistant tools, memories, etc). 
 - A config 'keep computer active while agent running' (false by default) 
-- Display Name. This should just be provider and model name. The role name (if role is set) should also be included before provider and model name. 
+- Display Name. This should just be provider and model name. The role name (if role is set) should also be included before provider and model name. (FINISHED)
 - A '/' command system like many other harnesses have. (FINISHED)
     - `/provider` (does what you'd expect, allows user to signin with a provider) (FINISHED)
     - `/model` (model, reasoning effort selector and optionally role selector) (FINISHED)
     - `/compact [sync|async]` (runs a compaction. Sync by default) (FINISHED)
-    - `/role` (allows viewing and creating roles. Creation should just involve setting a name. users can edit `SOUL.md` directly). 
-- Role
-    - Roles should have their data in `~/.landline/<role-name-normalized>/`
-    - Each role should have a `SOUL.md` file auto populated with the role's name (non-normalized)
-    - Whenever a role is added to a session (either GC, or selected from the model selector in a normal session), it should automatically load the `SOUL.md` file. 
-    - Also maintain a `role_config.toml` file. This should just contain the non-normalized name for now. 
-    - An agent can only have 0 or 1 role (in normal or GC context). 
+    - `/role` (allows viewing and creating roles. Creation should just involve setting a name. users can edit `SOUL.md` directly). (FINISHED)
+- Role (FINISHED)
+    - Roles should have their data in `~/.landline/<role-name-normalized>/` (FINISHED)
+    - Each role should have a `SOUL.md` file auto populated with the role's name (non-normalized) (FINISHED)
+    - Whenever a role is added to a session (either GC, or selected from the model selector in a normal session), it should automatically load the `SOUL.md` file. (FINISHED)
+    - Also maintain a `role_config.toml` file. This should just contain the non-normalized name for now. (FINISHED)
+    - An agent can only have 0 or 1 role (in normal or GC context). (FINISHED)
 
 
 ## Architecture
@@ -48,5 +48,4 @@
     - You can add agents via the `/add_participant` command (only available in GC). This will allow you to select a model & reasoning level as well as optionally a role and optionally a name. 
     - Whenever you send a message, it triggers an agent turn for all agents in the chat. The prompt for GC should tell agents to use the decline to respond tool unless the message addresses them directly. 
     - All messages and tool calls should be saved to the session history. However, for any given agent, they should only see their own tool calls (but all messages by the human user and all agents). 
-
-
+    - An agent message should also trigger a turn for all other agents. Once again, if the message doesn't directly apply to them, they should decline to respond. 

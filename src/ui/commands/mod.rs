@@ -4,6 +4,7 @@ mod help;
 mod model;
 mod provider;
 mod quit;
+mod role;
 mod skills;
 
 use anyhow::{Result, bail};
@@ -65,6 +66,7 @@ impl Command {
 pub(super) const COMMANDS: &[Command] = &[
     provider::COMMAND,
     model::COMMAND,
+    role::COMMAND,
     compact::COMMAND,
     skills::COMMAND,
     context::COMMAND,

@@ -5,7 +5,7 @@ use super::{App, Command, Dispatch, Overlay, Selector};
 use crate::providers::Effort;
 
 pub(super) const COMMAND: Command =
-    Command::new("model", "Choose a model and reasoning effort", run)
+    Command::new("model", "Choose a model, reasoning effort and role", run)
         .arguments("[model-id] [effort]");
 
 fn run(app: &mut App, args: &[&str]) -> Result<Dispatch> {
