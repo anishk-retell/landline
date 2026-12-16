@@ -151,8 +151,12 @@ impl Transcript {
     }
 }
 
-fn message_row(color: Color) -> Line<'static> {
-    Line::from("▎ ".fg(color)).bg(MESSAGE_BG)
+fn user_row() -> Line<'static> {
+    Line::from("▎ ".fg(IRIS)).bg(USER_BG)
+}
+
+fn agent_row(color: Color) -> Line<'static> {
+    Line::from("▎ ".fg(color)).bg(AGENT_BG)
 }
 
 fn agent_color(participant: Option<&str>, roster: &[Participant]) -> Color {
@@ -175,7 +179,10 @@ impl AgentSection {
         let name = participant.as_deref().unwrap_or("Landline");
         Self {
             participant: participant.clone(),
-            heading: vec![message_row(color) + fit(name, width).fg(color).bold()],
+            heading: vec![
+                agent_row(color),
+                agent_row(color) + fit(name, width).fg(color).bold(),
+            ],
             rows: Vec::new(),
             tool_rows: VecDeque::new(),
             has_reply: false,
@@ -194,27 +201,44 @@ impl AgentSection {
     }
 
     fn tools(&mut self, message: &Message, width: usize, expanded: bool, color: Color) {
+        // Reuse the reply's bottom padding above the first call. Consecutive
+        // calls share a block, with padding outside the four-row preview.
+        if self.ends_with_tool {
+            self.rows.pop();
+        } else if self.rows.is_empty() {
+            self.rows.push(agent_row(color));
+        }
         self.ends_with_tool = true;
         let mut rows = Vec::new();
         // Reserve two cells inside the message bar for the overflow marker.
         render_tool(&mut rows, message, width.saturating_sub(4).max(2), expanded);
         for mut row in rows {
-            row.spans.insert(0, "▎   ".fg(color));
-            self.rows.push(row.bg(MESSAGE_BG));
+            row.spans.insert(0, "▎ ".fg(color).bg(AGENT_BG));
+            row.spans.insert(1, "  ".into());
+            self.rows.push(row.bg(TOOL_BG));
             if !expanded {
                 self.tool_rows.push_back(self.rows.len() - 1);
             }
         }
-        // A wrapped command can occupy multiple rows. Evict just those rows,
-        // never response text interleaved with the calls.
+        self.rows.push(agent_row(color));
+
         if self.tool_rows.len() > TOOL_ROWS {
             while self.tool_rows.len() > TOOL_ROWS {
-                self.rows.remove(self.tool_rows.pop_front().unwrap());
+                let first = self.tool_rows.pop_front().unwrap();
+                // When the last row of an older block rolls away, its
+                // padding goes with it. Leave intervening reply text intact.
+                let remove = if self.tool_rows[0] == first + 1 {
+                    first..first + 1
+                } else {
+                    first - 1..first + 2
+                };
+                let count = remove.len();
+                self.rows.drain(remove);
                 for index in &mut self.tool_rows {
-                    *index -= 1;
+                    *index -= count;
                 }
             }
-            self.rows[self.tool_rows[0]].spans[0] = "▎ … ".fg(color);
+            self.rows[self.tool_rows[0]].spans[1] = "… ".fg(color);
         }
     }
 }
@@ -235,13 +259,15 @@ fn render(
     match message {
         Message::User(text) => {
             flush(sections, lines);
-            lines.push(message_row(IRIS) + "You".fg(IRIS).bold());
+            lines.push(user_row());
+            lines.push(user_row() + "You".fg(IRIS).bold());
             for line in wrap(text, width) {
-                let mut row = message_row(IRIS);
+                let mut row = user_row();
                 row.spans
                     .extend(group::highlight(&line, roster, Style::new().fg(TEXT)));
                 lines.push(row);
             }
+            lines.push(user_row());
             lines.push(Line::default());
         }
         Message::Notice(text) => {
@@ -515,6 +541,8 @@ impl ReplyLayout {
             // An unfinished fence may still become a different line.
             assistant_line(lines, tail, self.fenced, width, roster, color);
         }
+        // Keep the padding out of complete_rows so it moves with the stream.
+        lines.push(agent_row(color));
     }
 }
 
@@ -527,7 +555,8 @@ fn speaker(lines: &mut Vec<Line<'static>>, message: &AssistantMessage, width: us
             .split_once(" · ")
             .unwrap_or((&message.display_name, ""))
     };
-    let mut heading = message_row(color) + fit(label, width).fg(color).bold();
+    lines.push(agent_row(color));
+    let mut heading = agent_row(color) + fit(label, width).fg(color).bold();
     if detail.is_empty() {
         lines.push(heading);
     } else if heading.width() + 3 + detail.width() <= width + 2 {
@@ -536,7 +565,7 @@ fn speaker(lines: &mut Vec<Line<'static>>, message: &AssistantMessage, width: us
     } else {
         lines.push(heading);
         for part in wrap(detail, width) {
-            lines.push(message_row(color) + part.fg(MUTED));
+            lines.push(agent_row(color) + part.fg(MUTED));
         }
     }
 }
@@ -551,7 +580,7 @@ fn assistant_line(
 ) -> bool {
     if let Some(lang) = raw.trim_start().strip_prefix("```") {
         let edge = if fenced { "╰─" } else { "╭─" };
-        let mut line = message_row(color) + edge.fg(FIELD_EDGE);
+        let mut line = agent_row(color) + edge.fg(FIELD_EDGE);
         if !lang.is_empty() {
             line.push_span(format!(" {lang}").fg(MUTED));
         }
@@ -568,7 +597,7 @@ fn assistant_line(
         inline(lines, raw, width, roster, color);
     } else if fenced {
         for part in wrap(raw, width.saturating_sub(2).max(2)) {
-            lines.push(message_row(color) + "│ ".fg(FIELD_EDGE) + part.fg(BLUE));
+            lines.push(agent_row(color) + "│ ".fg(FIELD_EDGE) + part.fg(BLUE));
         }
     } else {
         for part in wrap(raw, width) {
@@ -577,7 +606,7 @@ fn assistant_line(
             } else {
                 part.fg(TEXT)
             };
-            lines.push(message_row(color) + text);
+            lines.push(agent_row(color) + text);
         }
     }
     fenced
@@ -591,7 +620,7 @@ fn inline(
     roster: &[Participant],
     color: Color,
 ) {
-    let mut row = message_row(color);
+    let mut row = agent_row(color);
     let mut col = 0;
     let mut append = |span: Span<'static>| {
         if span.content.is_empty() {
@@ -605,7 +634,7 @@ fn inline(
         }
         let tail = wrap_run(&span.content, width, &mut col, |part| {
             row.push_span(Span::styled(part, span.style));
-            lines.push(std::mem::replace(&mut row, message_row(color)));
+            lines.push(std::mem::replace(&mut row, agent_row(color)));
         });
         row.push_span(Span::styled(tail, span.style));
     };
