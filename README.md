@@ -48,7 +48,8 @@ Landline's tools over a private local MCP connection.
 | Enter · Ctrl+J | Send a message · insert a newline |
 | ↑ / ↓ · PgUp / PgDn | Recall messages · scroll the transcript |
 | Ctrl+T | Toggle full tool arguments and results |
-| F1 · F2 | Open help · search skills |
+| F1 | Open help. Scroll with ↑ / ↓ or PgUp / PgDn and close with Esc. |
+| F2 | Search skills |
 | F3 · `@` in a group | View members or invite an agent · complete a mention |
 | `/` · Tab | Browse commands and skills · complete the highlighted item |
 | Esc · Ctrl+D | Interrupt a turn · quit |
@@ -150,7 +151,7 @@ doesn't support the configured effort, Landline uses `default`.
 ### Roles
 
 Open `/role` and choose **Create role…**, or type `/role create Code Reviewer`.
-Landline creates `~/.landline/code-reviewer/` with two files. `role_config.toml`
+Landline creates `~/.landline/role/code-reviewer/` with two files. `role_config.toml`
 stores just the original name. `SOUL.md` starts with that name as a heading.
 Edit `SOUL.md` directly to describe how the role should work. In `/role`,
 select a name and press Enter to view the file and its location.

@@ -1,14 +1,11 @@
-use ratatui::{
-    prelude::*,
-    widgets::{Block, BorderType, Clear, Paragraph},
-};
+use ratatui::prelude::*;
 use unicode_width::UnicodeWidthStr;
 
 use super::{ModelDraft, Page, Selector, model_label};
 use crate::{
     providers::{Auth, Effort},
     roles::Role,
-    ui::{App, transcript::wrap, view::*},
+    ui::{App, theme::*, transcript::wrap},
 };
 
 const WIDTH: u16 = 74;
@@ -39,27 +36,39 @@ pub(super) fn preview_bounds(app: &App, role: &Role) -> (usize, usize) {
     )
 }
 
-fn row(width: usize, name: &str, detail: &str, selected: bool, active: bool) -> Line<'static> {
-    let primary = if selected { ACCENT } else { TEXT };
-    let mut spans = vec![
+fn row(
+    width: usize,
+    label_width: usize,
+    name: &str,
+    detail: &str,
+    selected: bool,
+    active: bool,
+) -> Line<'static> {
+    let mut line = Line::from(vec![
         if selected {
-            " ▸ ".fg(primary)
+            " ▸ ".fg(ACCENT)
         } else {
-            "   ".fg(primary)
+            "   ".into()
         },
-        fit(name, width.saturating_sub(if active { 6 } else { 3 }))
-            .fg(primary)
-            .bold(),
-    ];
+        fit(name, width.saturating_sub(if active { 6 } else { 3 })).fg(if selected {
+            ACCENT
+        } else {
+            TEXT
+        }),
+    ]);
     if active {
-        spans.push("  ✓".fg(ACCENT));
+        line.push_span("  ✓".fg(ACCENT));
     }
-    let available = width.saturating_sub(name.width() + if active { 9 } else { 6 });
+    // Put details in the same column even on the row with a checkmark.
+    let column = (label_width + 7)
+        .min(width.saturating_sub(8))
+        .max(line.width() + 2);
+    let available = width.saturating_sub(column);
     if !detail.is_empty() && available >= 3 {
-        spans.push(format!("   {}", fit(detail, available)).fg(MUTED));
+        line.push_span(" ".repeat(column - line.width()));
+        line.push_span(fit(detail, available).fg(if selected { TEXT } else { MUTED }));
     }
-    let line = Line::from(spans);
-    if selected { line.bg(EDGE) } else { line }
+    if selected { line.bg(SELECTED) } else { line }
 }
 
 pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &Selector) {
@@ -84,6 +93,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 };
                 lines.push(row(
                     columns,
+                    23,
                     &format!("{} / {}", provider.name(), auth.label()),
                     detail,
                     i == index,
@@ -127,7 +137,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 } else if columns < 54 {
                     format!("{}  {label}", provider.name())
                 } else {
-                    format!("{:<7}  {label:<22}", provider.name())
+                    format!("{:<7}  {label}", provider.name())
                 };
                 let method = if columns < 54 {
                     match auth {
@@ -139,16 +149,14 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 } else {
                     method
                 };
-                let mut line = row(
+                let line = row(
                     columns,
+                    31,
                     &name,
                     method,
                     i == index,
                     !group && current.provider == provider && model == Some(current.model.as_str()),
                 );
-                if auth.is_none() && i != index {
-                    line = line.dim();
-                }
                 lines.push(line);
             }
             if columns < 34 {
@@ -164,7 +172,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 Line::from(if value.is_empty() {
                     "Type or paste a model ID".into()
                 } else {
-                    value.clone()
+                    fit_tail(value, columns)
                 })
                 .fg(ACCENT),
             );
@@ -190,6 +198,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 };
                 lines.push(row(
                     columns,
+                    8,
                     effort.name(),
                     desc,
                     i == index,
@@ -222,6 +231,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 let title = if let Page::Choose(draft) = &picker.page {
                     lines.push(row(
                         columns,
+                        22,
                         "No role",
                         "",
                         index == 0,
@@ -240,7 +250,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                         draft.auth.label(),
                     )
                 } else {
-                    lines.push(row(columns, "+ Create role…", "", index == 0, false));
+                    lines.push(row(columns, 22, "+ Create role…", "", index == 0, false));
                     help = if group {
                         "Enter open    N create    Esc close"
                     } else {
@@ -251,6 +261,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 for (i, profile) in picker.profiles.iter().enumerate() {
                     lines.push(row(
                         columns,
+                        22,
                         &profile.name,
                         profile.id(),
                         i + 1 == index,
@@ -265,7 +276,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                     if name.is_empty() {
                         "Enter a role name".fg(MUTED)
                     } else {
-                        name.clone().fg(TEXT)
+                        fit_tail(name, columns.saturating_sub(3)).fg(TEXT)
                     },
                     "▏".fg(ACCENT),
                 ]));
@@ -301,7 +312,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
             };
             lines.push(Line::from(vec![
                 "❯ @".fg(ACCENT),
-                fit(name, columns.saturating_sub(4))
+                fit_tail(name, columns.saturating_sub(4))
                     .fg(if empty { MUTED } else { TEXT })
                     .bold(),
                 "▏".fg(ACCENT),
@@ -363,15 +374,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
         w,
         h,
     );
-    frame.render_widget(Clear, panel);
-    frame.render_widget(
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(IRIS)
-            .title(format!(" {} ", fit(&title, columns)).fg(IRIS).bold())
-            .bg(PANEL),
-        panel,
-    );
+    dialog(frame, panel, &title);
     let inner = panel.inner(Margin::new(2, 2));
     let [list, _, footer] = Layout::vertical([
         Constraint::Fill(1),
@@ -383,16 +386,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
     let offset = scroll
         .unwrap_or_else(|| index.saturating_sub(visible / 2))
         .min(lines.len().saturating_sub(visible));
-    frame.render_widget(
-        Paragraph::new(
-            lines
-                .into_iter()
-                .skip(offset)
-                .take(visible)
-                .collect::<Vec<_>>(),
-        ),
-        list,
-    );
+    draw_rows(frame, list, lines.into_iter().skip(offset));
     let hint = if !app.status.is_empty()
         && matches!(
             selector,

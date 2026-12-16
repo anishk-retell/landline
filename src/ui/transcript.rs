@@ -4,7 +4,7 @@ use ratatui::prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::{group, view::*};
+use super::{group, theme::*};
 use crate::{
     group::Participant,
     session::{AssistantMessage, Message},
@@ -18,7 +18,10 @@ pub struct Transcript {
     pub scroll: usize,
     pub page: usize,
     width: usize,
+    members: usize,
     cached: usize,
+    committed_rows: usize,
+    reply: ReplyLayout,
     last_height: usize,
     lines: Vec<Line<'static>>,
 }
@@ -42,6 +45,13 @@ impl Transcript {
         self.scroll = 0;
     }
 
+    pub fn clear_partial(&mut self) {
+        // A group turn can end silently and the next one start while a
+        // dialog is open, without a message or a redraw in between.
+        self.lines.truncate(self.committed_rows);
+        self.reply = ReplyLayout::default();
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut Frame,
@@ -50,20 +60,23 @@ impl Transcript {
         roster: &[Participant],
     ) {
         let width = usize::from(area.width.saturating_sub(3)).max(2);
-        if self.width != width {
+        if self.width != width || self.members != roster.len() {
             self.width = width;
-            self.lines.clear();
+            self.members = roster.len();
+            self.committed_rows = 0;
+            self.clear_partial();
             self.cached = 0;
             self.last_height = 0;
         }
-        for message in &self.messages[self.cached..] {
-            render(&mut self.lines, message, width, self.expanded, roster);
+        if self.cached != self.messages.len() || partial.text.len() < self.reply.rendered {
+            self.clear_partial();
+            for message in &self.messages[self.cached..] {
+                render(&mut self.lines, message, width, self.expanded, roster);
+            }
+            self.cached = self.messages.len();
+            self.committed_rows = self.lines.len();
         }
-        self.cached = self.messages.len();
-        let fixed = self.lines.len();
-        if !partial.text.is_empty() {
-            assistant(&mut self.lines, partial, width, roster);
-        }
+        self.reply.append(&mut self.lines, partial, width, roster);
         // While reading an older page, keep it anchored as more text arrives.
         if self.scroll > 0 && self.last_height > 0 {
             self.scroll = self
@@ -80,7 +93,6 @@ impl Transcript {
         for (row, line) in area.rows().zip(&self.lines[start..end]) {
             frame.render_widget(line, row);
         }
-        self.lines.truncate(fixed);
     }
 }
 
@@ -93,16 +105,18 @@ fn render(
 ) {
     match message {
         Message::User(text) => {
-            lines.push(Line::from("  YOU").fg(IRIS).bold());
+            start_block(lines);
+            lines.push(Line::from("▎ You").fg(IRIS).bold().bg(USER));
             for line in wrap(text, width) {
                 let mut spans = vec!["▎ ".fg(IRIS)];
                 spans.extend(group::highlight(&line, roster, Style::new().fg(TEXT)));
-                lines.push(Line::from(spans).bg(PANEL));
+                lines.push(Line::from(spans).bg(USER));
             }
             lines.push(Line::default());
         }
-        Message::Assistant(text) => assistant(lines, text, width, roster),
+        Message::Assistant(text) => ReplyLayout::default().append(lines, text, width, roster),
         Message::Notice(text) => {
+            start_block(lines);
             for line in wrap(text, width) {
                 lines.push(Line::from(vec!["· ".fg(GOLD), line.fg(GOLD)]));
             }
@@ -124,7 +138,7 @@ fn render(
             if let Some(name) = participant {
                 header.push_span(format!("@{name}  ").fg(group::color(roster, name)));
             }
-            header.push_span(call.name.clone().fg(accent).bold());
+            header.push_span(call.name.clone().fg(if failed { CORAL } else { TEXT }));
             let command = call.arguments["command"]
                 .as_str()
                 .filter(|_| call.name == tools::SHELL_COMMAND);
@@ -137,7 +151,8 @@ fn render(
             } else {
                 let detail = tools::detail(call, Some(output));
                 if let Some(first) = detail.lines().next() {
-                    header.push_span(format!("  {first}").fg(MUTED));
+                    let space = width.saturating_sub(header.width());
+                    header.push_span(format!("  {}", fit(first, space)).fg(MUTED));
                 }
                 lines.push(header);
             }
@@ -186,118 +201,228 @@ fn shell_command(
     } else {
         header.push_span("  ");
     }
-    header.push_span("$ ".fg(IRIS));
+    header.push_span("$ ".fg(ACCENT));
     let indent = header.width();
     let available = (width + 2).saturating_sub(indent).max(2);
     let mut rows = wrap(command, available).into_iter();
-    header.push_span(rows.next().unwrap_or_default().fg(TEXT));
+    header.push_span(rows.next().unwrap_or_default().fg(BLUE));
     lines.push(header);
     if expanded {
         for row in rows {
-            lines.push(Line::from(vec!["│   ".fg(EDGE), row.fg(TEXT)]));
+            lines.push(Line::from(vec!["│   ".fg(EDGE), row.fg(BLUE)]));
         }
     } else if let Some(mut row) = rows.next() {
         if rows.len() > 0 {
             row.push('…');
         }
-        lines.push(Line::from(vec![" ".repeat(indent).into(), row.fg(TEXT)]));
+        lines.push(Line::from(vec![" ".repeat(indent).into(), row.fg(BLUE)]));
     }
 }
 
-fn assistant(
+// The controller only appends to a partial reply between message boundaries.
+// Keep the finished source lines and reflow just the last one as tokens arrive.
+#[derive(Default)]
+struct ReplyLayout {
+    rendered: usize,
+    complete_bytes: usize,
+    complete_rows: usize,
+    fenced: bool,
+}
+
+impl ReplyLayout {
+    fn append(
+        &mut self,
+        lines: &mut Vec<Line<'static>>,
+        message: &AssistantMessage,
+        width: usize,
+        roster: &[Participant],
+    ) {
+        if self.rendered == message.text.len() {
+            return;
+        }
+        if self.rendered == 0 {
+            start_block(lines);
+            speaker(lines, message, width, roster);
+        } else {
+            lines.truncate(self.complete_rows);
+        }
+        let rest = &message.text[self.complete_bytes..];
+        let (complete, tail) = rest.split_at(rest.rfind('\n').map_or(0, |i| i + 1));
+        for raw in complete.lines() {
+            self.fenced = assistant_line(lines, raw, self.fenced, width, roster);
+        }
+        self.complete_bytes += complete.len();
+        self.complete_rows = lines.len();
+        self.rendered = message.text.len();
+        if !tail.is_empty() {
+            // An unfinished fence may still become a different line.
+            assistant_line(lines, tail, self.fenced, width, roster);
+        }
+        lines.push(Line::default());
+    }
+}
+
+// Leave consecutive tools together, with one quiet row before the next speaker.
+fn start_block(lines: &mut Vec<Line<'static>>) {
+    if lines.last().is_some_and(|line| !line.spans.is_empty()) {
+        lines.push(Line::default());
+    }
+}
+
+fn speaker(
     lines: &mut Vec<Line<'static>>,
     message: &AssistantMessage,
     width: usize,
     roster: &[Participant],
 ) {
-    if let Some(name) = &message.participant {
-        lines.push(Line::from(vec![
-            format!("  @{name}").fg(group::color(roster, name)).bold(),
-            format!("   {}", message.display_name).fg(MUTED),
-        ]));
+    let (color, label, detail) = if let Some(name) = &message.participant {
+        (
+            group::color(roster, name),
+            format!("@{name}"),
+            message.display_name.as_str(),
+        )
     } else {
-        for part in wrap(&message.display_name, width) {
-            lines.push(Line::from(format!("  {part}")).fg(ACCENT).bold());
+        let (name, model) = message
+            .display_name
+            .split_once(" · ")
+            .unwrap_or((&message.display_name, ""));
+        (ACCENT, name.to_owned(), model)
+    };
+    let mut heading = Line::from(vec!["◆ ".fg(color), fit(&label, width).fg(color).bold()]);
+    if detail.is_empty() {
+        lines.push(heading);
+    } else if heading.width() + 3 + detail.width() <= width + 2 {
+        heading.push_span(format!(" · {detail}").fg(MUTED));
+        lines.push(heading);
+    } else {
+        lines.push(heading);
+        for part in wrap(detail, width) {
+            lines.push(Line::from(format!("  {part}")).fg(MUTED));
         }
     }
-    let mut fenced = false;
-    for raw in message.text.lines() {
-        if let Some(lang) = raw.trim_start().strip_prefix("```") {
-            fenced = !fenced;
-            lines.push(Line::from(format!("  ── {lang}")).fg(MUTED));
-            continue;
+}
+
+fn assistant_line(
+    lines: &mut Vec<Line<'static>>,
+    raw: &str,
+    fenced: bool,
+    width: usize,
+    roster: &[Participant],
+) -> bool {
+    if let Some(lang) = raw.trim_start().strip_prefix("```") {
+        let edge = if fenced { "╰─" } else { "╭─" };
+        let mut line = Line::from(edge.fg(FIELD_EDGE));
+        if !lang.is_empty() {
+            line.push_span(format!(" {lang}").fg(MUTED));
         }
-        let heading = !fenced && raw.starts_with('#');
-        let raw = if heading {
-            raw.trim_start_matches('#').trim_start()
-        } else {
-            raw
-        };
+        lines.push(line.bg(PANEL));
+        return !fenced;
+    }
+    let heading = !fenced && raw.starts_with('#');
+    let raw = if heading {
+        raw.trim_start_matches('#').trim_start()
+    } else {
+        raw
+    };
+    if !fenced && !heading && (raw.contains(['`', '@']) || raw.contains("**")) {
+        inline(lines, raw, width, roster);
+    } else {
         for part in wrap(raw, width) {
-            let line = if fenced {
-                Line::from(vec![
-                    "│ ".fg(EDGE).bg(PANEL),
-                    part.fg(Color::Rgb(177, 214, 255)).bg(PANEL),
-                ])
+            lines.push(if fenced {
+                Line::from(vec!["│ ".fg(FIELD_EDGE), part.fg(BLUE)]).bg(PANEL)
             } else if heading {
                 Line::from(format!("  {part}")).fg(ACCENT).bold()
             } else {
-                let mut spans = vec!["  ".into()];
-                for (index, phrase) in part.split('`').enumerate() {
-                    if index % 2 == 1 {
-                        spans.push(phrase.to_owned().fg(IRIS));
-                    } else {
-                        for (i, segment) in phrase.split("**").enumerate() {
-                            let style = Style::new().fg(TEXT);
-                            spans.extend(group::highlight(
-                                segment,
-                                roster,
-                                if i % 2 == 1 { style.bold() } else { style },
-                            ));
-                        }
-                    }
-                }
-                Line::from(spans)
-            };
-            lines.push(line);
+                Line::from(vec!["  ".into(), part.fg(TEXT)])
+            });
         }
     }
-    lines.push(Line::default());
+    fenced
 }
 
-// Wrap once per message/width instead of walking the complete history every frame.
+// Parse before wrapping so hidden delimiters don't occupy cells or split at a margin.
+fn inline(lines: &mut Vec<Line<'static>>, raw: &str, width: usize, roster: &[Participant]) {
+    let mut row = Line::from("  ");
+    let mut col = 0;
+    let mut append = |span: Span<'static>| {
+        if span.content.is_empty() {
+            return;
+        }
+        let size = span.width();
+        if col + size <= width && !span.content.chars().any(char::is_control) {
+            col += size;
+            row.push_span(span);
+            return;
+        }
+        let tail = wrap_run(&span.content, width, &mut col, |part| {
+            row.push_span(Span::styled(part, span.style));
+            lines.push(std::mem::replace(&mut row, Line::from("  ")));
+        });
+        row.push_span(Span::styled(tail, span.style));
+    };
+    let mut bold = false;
+    for (index, phrase) in raw.split('`').enumerate() {
+        if index % 2 == 1 {
+            append(phrase.to_owned().fg(IRIS));
+            continue;
+        }
+        for (i, segment) in phrase.split("**").enumerate() {
+            if i != 0 {
+                bold = !bold;
+            }
+            let style = Style::new().fg(TEXT);
+            let style = if bold { style.bold() } else { style };
+            for span in group::highlight(segment, roster, style) {
+                append(span);
+            }
+        }
+    }
+    lines.push(row);
+}
+
 pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for raw in text.split('\n') {
-        let clean = raw.replace('\t', "    ");
-        let mut line = String::new();
-        let mut cols = 0;
-        for word in clean.split_word_bounds() {
-            if word.chars().any(char::is_control) {
-                continue;
-            }
-            if cols > 0 && cols + word.width() > width {
-                lines.push(std::mem::take(&mut line));
-                cols = 0;
-                if word.trim().is_empty() {
-                    continue;
-                }
-            }
-            if word.width() <= width {
-                line.push_str(word);
-                cols += word.width();
-            } else {
-                for g in word.graphemes(true) {
-                    if cols + g.width() > width {
-                        lines.push(std::mem::take(&mut line));
-                        cols = 0;
-                    }
-                    line.push_str(g);
-                    cols += g.width();
-                }
-            }
-        }
+        let line = if raw.width() <= width && !raw.chars().any(char::is_control) {
+            raw.to_owned()
+        } else {
+            wrap_run(raw, width, &mut 0, |line| lines.push(line))
+        };
         lines.push(line);
     }
     lines
+}
+
+// A style change can occur halfway across a row. Carry the current column
+// across runs, flushing complete rows and returning the unfinished fragment.
+fn wrap_run(raw: &str, width: usize, col: &mut usize, mut finish: impl FnMut(String)) -> String {
+    let mut line = String::new();
+    let clean = raw.replace('\t', "    ");
+    for word in clean.split_word_bounds() {
+        if word.chars().any(char::is_control) {
+            continue;
+        }
+        let word_width = word.width();
+        if *col > 0 && *col + word_width > width {
+            finish(std::mem::take(&mut line));
+            *col = 0;
+            if word.trim().is_empty() {
+                continue;
+            }
+        }
+        if word_width <= width {
+            line.push_str(word);
+            *col += word_width;
+        } else {
+            for g in word.graphemes(true) {
+                if *col + g.width() > width {
+                    finish(std::mem::take(&mut line));
+                    *col = 0;
+                }
+                line.push_str(g);
+                *col += g.width();
+            }
+        }
+    }
+    line
 }

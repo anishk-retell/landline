@@ -6,10 +6,10 @@ use futures_util::StreamExt;
 use ratatui::{
     DefaultTerminal, Frame,
     prelude::*,
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Paragraph},
 };
 
-use super::view::*;
+use super::{theme::*, view::canvas};
 use crate::{
     group::ChatKind,
     session::{History, Listing},
@@ -126,37 +126,44 @@ fn draw(
     ])
     .areas(area);
     let label = if all { "All sessions" } else { "Sessions here" };
-    frame.render_widget(
-        Line::from(vec![
-            brand(),
-            format!("   {label}  ").fg(TEXT),
-            listings.len().to_string().fg(MUTED),
-        ]),
-        title,
-    );
-    let input = if query.is_empty() {
-        " Filter by title or directory".fg(MUTED)
+    let mut heading = if title.width > 38 {
+        brand()
     } else {
-        format!(" {query}").fg(TEXT)
+        Line::default()
+    };
+    if !heading.spans.is_empty() {
+        heading.push_span("  /  ".fg(MUTED));
+    }
+    heading.push_span(label.fg(TEXT).bold());
+    heading.push_span(format!("  {}", listings.len()).fg(MUTED));
+    frame.render_widget(heading, title);
+    let width = search.width.saturating_sub(6) as usize;
+    let input = if query.is_empty() {
+        if width < 30 {
+            "Filter…"
+        } else {
+            "Filter by title or directory"
+        }
+        .fg(MUTED)
+    } else {
+        fit_tail(query, width).fg(TEXT)
     };
     frame.render_widget(
-        Paragraph::new(Line::from(input)).block(
-            Block::new()
-                .borders(Borders::ALL)
-                .border_type(ratatui::widgets::BorderType::Rounded)
-                .border_style(ACCENT),
-        ),
+        Paragraph::new(Line::from(vec![" ❯ ".fg(ACCENT), input])).block(field(FIELD_EDGE)),
         search,
     );
     let count = (list.height as usize / 2).max(1);
     let start = selected
         .saturating_sub(count / 2)
         .min(listings.len().saturating_sub(count));
-    if listings.is_empty() {
-        frame.render_widget(
-            Line::from("  No matching sessions. Ctrl+N starts a new conversation.").fg(MUTED),
-            list,
-        );
+    let has_matches = !listings.is_empty();
+    if !has_matches {
+        let message = if list.width < 22 {
+            "  No matches"
+        } else {
+            "  No matching sessions"
+        };
+        frame.render_widget(Line::from(message).fg(MUTED), list);
     }
     for (i, (_, listing)) in listings.iter().enumerate().skip(start).take(count) {
         let rect = Rect::new(list.x, list.y + ((i - start) * 2) as u16, list.width, 2);
@@ -179,17 +186,36 @@ fn draw(
                 .fg(if active { ACCENT } else { TEXT })
                 .bold(),
         );
-        let path = Line::from(format!("   {}", listing.header.cwd.display())).fg(MUTED);
+        let path = fit_tail(
+            &listing.header.cwd.to_string_lossy(),
+            body.width.saturating_sub(3) as usize,
+        );
+        let path = Line::from(format!("   {path}")).fg(MUTED);
         if active {
-            frame.render_widget(Block::new().bg(PANEL), rect);
+            frame.render_widget(Block::new().bg(SELECTED), rect);
         }
         frame.render_widget(Paragraph::new(vec![heading, path]), body);
-        frame.render_widget(Line::from(age(listing.modified)).fg(MUTED), time);
+        frame.render_widget(
+            Line::from(format!("{} ", age(listing.modified)))
+                .right_aligned()
+                .fg(MUTED),
+            time,
+        );
     }
     frame.render_widget(
         match error {
             Some(message) => Line::from(message).fg(CORAL),
-            None => Line::from(" ↑↓ select    Enter resume    Ctrl+N new    Esc quit").fg(MUTED),
+            None => shortcuts(
+                keys.width,
+                [
+                    has_matches.then_some(("Enter", "resume")),
+                    Some(("Ctrl+N", "new")),
+                    has_matches.then_some(("↑↓", "select")),
+                    Some(("Esc", "quit")),
+                ]
+                .into_iter()
+                .flatten(),
+            ),
         },
         keys,
     );

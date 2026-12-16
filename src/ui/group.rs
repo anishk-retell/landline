@@ -1,31 +1,19 @@
 //! Group-only controls and presentation. The controller owns membership and routing.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{
-    prelude::*,
-    widgets::{Block, BorderType, Clear, Paragraph},
-};
+use ratatui::{prelude::*, widgets::Clear};
 use unicode_width::UnicodeWidthStr;
 
-use super::{App, Overlay, view::*};
+use super::{App, Overlay, theme::*};
 use crate::{
     controller::Group,
     group::{Participant, mentions, recipients},
 };
 
-const COLORS: &[Color] = &[
-    ACCENT,
-    Color::Rgb(123, 193, 255),
-    GOLD,
-    Color::Rgb(244, 158, 212),
-    Color::Rgb(178, 222, 126),
-    Color::Rgb(255, 164, 112),
-];
-
 pub fn color(roster: &[Participant], name: &str) -> Color {
     roster
         .iter()
         .position(|p| p.matches(name))
-        .map_or(ACCENT, |index| COLORS[index % COLORS.len()])
+        .map_or(ACCENT, |index| MEMBERS[index % MEMBERS.len()])
 }
 
 pub fn highlight(text: &str, roster: &[Participant], style: Style) -> Vec<Span<'static>> {
@@ -43,7 +31,7 @@ pub fn highlight(text: &str, roster: &[Participant], style: Style) -> Vec<Span<'
             spans.push(
                 text[range]
                     .to_owned()
-                    .fg(COLORS[index % COLORS.len()])
+                    .fg(MEMBERS[index % MEMBERS.len()])
                     .bold(),
             );
         }
@@ -147,41 +135,9 @@ impl App {
     }
 }
 
-pub fn header(frame: &mut Frame, area: Rect, app: &App, group: &Group) {
+pub fn roster_line(frame: &mut Frame, area: Rect, group: &Group) {
     let roster = group.roster();
-    let dir = app
-        .controller
-        .env()
-        .cwd
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let count = roster.len() + 1;
-    let badge = if area.width >= 44 {
-        format!("F3  Members  {count}")
-    } else {
-        format!("F3 · {count}")
-    };
-    let [left, right] = Layout::horizontal([
-        Constraint::Fill(1),
-        Constraint::Length(badge.width() as u16),
-    ])
-    .areas(area);
-    let mut title = vec![];
-    if area.width >= 62 {
-        title.extend([brand(), "   /   ".fg(EDGE)]);
-    }
-    title.push("GROUP CHAT".fg(IRIS).bold());
-    if area.width >= 40 {
-        title.extend(["   /   ".fg(EDGE), dir.into_owned().fg(TEXT)]);
-    }
-    frame.render_widget(Line::from(title), left);
-    frame.render_widget(Line::from(badge).fg(MUTED), right);
-    if area.height < 3 {
-        return;
-    }
-
-    let mut people = Line::from(vec!["You".fg(IRIS).bold()]);
+    let mut people = Line::from("You".fg(IRIS));
     for (i, person) in roster.iter().enumerate() {
         let active = group.active() == Some(person.name.as_str());
         let marker = if active {
@@ -198,7 +154,7 @@ pub fn header(frame: &mut Frame, area: Rect, app: &App, group: &Group) {
             people.push_span(format!("   +{remaining}").fg(MUTED));
             break;
         }
-        let span = label.fg(COLORS[i % COLORS.len()]);
+        let span = label.fg(MEMBERS[i % MEMBERS.len()]);
         people.push_span(if active {
             span.bold().underlined()
         } else {
@@ -208,16 +164,11 @@ pub fn header(frame: &mut Frame, area: Rect, app: &App, group: &Group) {
     if roster.is_empty() && area.width >= 24 {
         people.push_span("  ·  /add_participant".fg(MUTED));
     }
-    frame.render_widget(people, Rect::new(area.x, area.y + 1, area.width, 1));
-    frame.render_widget(
-        Line::from("─".repeat(area.width as usize)).fg(EDGE),
-        Rect::new(area.x, area.y + 2, area.width, 1),
-    );
+    frame.render_widget(people, area);
 }
 
-pub fn landing(frame: &mut Frame, area: Rect, group: &Group) {
+pub fn landing(rows: &mut Vec<Line<'static>>, area: Rect, group: &Group) {
     let roster = group.roster();
-    let mut rows = Vec::new();
     let narrow = area.width < 39;
     if let Some(first) = roster.first() {
         rows.push(Line::from("Who should reply?").fg(TEXT).bold());
@@ -226,7 +177,7 @@ pub fn landing(frame: &mut Frame, area: Rect, group: &Group) {
         }
         if !narrow && first.name.width() + 31 < area.width as usize {
             rows.push(Line::from(vec![
-                format!("@{}", first.name).fg(COLORS[0]).bold(),
+                format!("@{}", first.name).fg(MEMBERS[0]).bold(),
                 "  What should we build first?".fg(TEXT),
             ]));
         }
@@ -256,11 +207,6 @@ pub fn landing(frame: &mut Frame, area: Rect, group: &Group) {
         rows.push(Line::default());
         rows.push(Line::from("Messages without @mentions stay in the chat as notes.").fg(MUTED));
     }
-    let y = area.y + area.height.saturating_sub(rows.len() as u16) / 2;
-    frame.render_widget(
-        Paragraph::new(rows).centered(),
-        Rect::new(area.x, y, area.width, area.bottom() - y),
-    );
 }
 
 pub fn composer_title(group: &Group, input: &str, width: usize) -> Line<'static> {
@@ -281,14 +227,14 @@ pub fn composer_title(group: &Group, input: &str, width: usize) -> Line<'static>
         if line.width() + name.width() + 2 + usize::from(remaining > 1) * 5 > width {
             if i == 0 {
                 return Line::from(fit(&format!(" To @{name} "), width))
-                    .fg(COLORS[index % COLORS.len()]);
+                    .fg(MEMBERS[index % MEMBERS.len()]);
             }
             line.push_span(format!("+{remaining} ").fg(MUTED));
             break;
         }
         line.push_span(
             format!("@{} ", roster[index].name)
-                .fg(COLORS[index % COLORS.len()])
+                .fg(MEMBERS[index % MEMBERS.len()])
                 .bold(),
         );
     }
@@ -333,7 +279,7 @@ fn member_row(
         let detail = fit(&details.join(" · "), available);
         line.push_span(format!("   {detail}").fg(if selected { TEXT } else { MUTED }));
     }
-    if selected { line.bg(EDGE) } else { line }
+    if selected { line.bg(SELECTED) } else { line }
 }
 
 pub fn members(frame: &mut Frame, area: Rect, group: &Group, selected: usize) {
@@ -348,15 +294,7 @@ pub fn members(frame: &mut Frame, area: Rect, group: &Group, selected: usize) {
         width,
         height,
     );
-    frame.render_widget(Clear, panel);
-    frame.render_widget(
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(IRIS)
-            .bg(PANEL)
-            .title(format!(" Group members · {count} ").fg(IRIS).bold()),
-        panel,
-    );
+    dialog(frame, panel, &format!("Group members · {count}"));
     let inner = panel.inner(Margin::new(2, 2));
     let [list, _, help] = Layout::vertical([
         Constraint::Fill(1),
@@ -374,7 +312,7 @@ pub fn members(frame: &mut Frame, area: Rect, group: &Group, selected: usize) {
             rows.push(if selected == 0 {
                 Line::from(" ▸ + Add participant")
                     .fg(ACCENT)
-                    .bg(EDGE)
+                    .bg(SELECTED)
                     .bold()
             } else {
                 Line::from("   + Add participant").fg(ACCENT)
@@ -393,73 +331,54 @@ pub fn members(frame: &mut Frame, area: Rect, group: &Group, selected: usize) {
             }
             let detail = fit(&details.join(" · "), list.width.saturating_sub(3) as usize);
             let line = Line::from(format!("   {detail}")).fg(MUTED);
-            rows.push(if active { line.bg(EDGE) } else { line });
+            rows.push(if active { line.bg(SELECTED) } else { line });
         }
     }
-    frame.render_widget(Paragraph::new(rows), list);
-    let hint = if help.width < 32 {
-        if selected == 0 {
-            "Enter add"
-        } else {
-            "Enter mention  A add"
-        }
-    } else if selected == 0 {
-        "Enter add participant    Esc close"
-    } else if help.width < 60 {
-        "Enter mention   A add   Esc close"
-    } else {
-        "Enter mention    A add participant    ↑↓ select    Esc close"
-    };
-    frame.render_widget(Line::from(hint).fg(MUTED), help);
+    draw_rows(frame, list, rows);
+    let action = if selected == 0 { "add" } else { "mention" };
+    let keys = shortcuts(
+        help.width,
+        [
+            Some(("Enter", action)),
+            (selected > 0).then_some(("A", "add")),
+            Some(("Esc", "close")),
+            Some(("↑↓", "select")),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    frame.render_widget(keys, help);
 }
 
-pub fn palette(frame: &mut Frame, area: Rect, app: &App) -> bool {
-    let Some(matches) = app.matches() else {
-        return false;
-    };
-    let group = app.controller.group().unwrap();
+pub fn palette(frame: &mut Frame, area: Rect, app: &App) -> Option<Line<'static>> {
+    let matches = app.matches()?;
+    let group = app.controller.group()?;
     let count = matches.people.len();
-    let visible = count.min(7).min(area.height.saturating_sub(1) as usize);
-    let selected = matches.selected;
-    let start = selected
-        .saturating_sub(visible / 2)
-        .min(count.saturating_sub(visible));
-    let height = visible as u16 + 1;
-    let panel = Rect::new(area.x, area.bottom() - height, area.width, height);
-    let mut rows = Vec::new();
-    for (i, person) in matches.people.iter().enumerate().skip(start).take(visible) {
-        rows.push(member_row(
-            group,
-            person,
-            selected == i,
-            area.width as usize,
-            false,
+    if count == 0 {
+        let hint = if group.roster().is_empty() {
+            " No agents yet · F3"
+        } else {
+            " No matching agent"
+        };
+        let panel = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
+        frame.render_widget(Clear, panel);
+        frame.render_widget(Line::from(hint).fg(MUTED).bg(PANEL), panel);
+        return Some(shortcuts(
+            area.width,
+            [("Enter", "post"), ("Esc", "close"), ("F3", "members")],
         ));
     }
-    let hint = if group.roster().is_empty() {
-        " No agents yet · F3".to_owned()
-    } else if count == 0 {
-        " No matching agent".to_owned()
+    let action = if matches.enter_sends {
+        "send"
     } else {
-        let action = if matches.enter_sends {
-            "send"
-        } else {
-            "insert"
-        };
-        if area.width < 38 {
-            format!(" ↑↓  Enter {action}")
-        } else if area.width < 64 {
-            format!(" ↑↓   Tab insert   Enter {action}   Esc")
-        } else {
-            format!(
-                "   {}/{}    ↑↓ select    Tab insert    Enter {action}    Esc close",
-                selected + 1,
-                count
-            )
-        }
+        "insert"
     };
-    rows.push(Line::from(hint).fg(MUTED));
-    frame.render_widget(Clear, panel);
-    frame.render_widget(Paragraph::new(rows).bg(PANEL), panel);
-    true
+    Some(completions(
+        frame,
+        area,
+        count,
+        matches.selected,
+        action,
+        |i, active| member_row(group, matches.people[i], active, area.width as usize, false),
+    ))
 }

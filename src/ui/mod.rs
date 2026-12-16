@@ -4,6 +4,7 @@ mod group;
 mod picker;
 mod selectors;
 mod signin;
+mod theme;
 mod transcript;
 mod view;
 
@@ -33,7 +34,7 @@ use signin::Login;
 use transcript::Transcript;
 
 enum Overlay {
-    Help,
+    Help(usize),
     Members { selected: usize },
     Selector(Selector),
     Skills { search: String, selected: usize },
@@ -106,6 +107,7 @@ impl App {
         match update {
             Update::Message(message) => self.transcript.messages.push(message),
             Update::TurnStarted => {
+                self.transcript.clear_partial();
                 self.started = Instant::now();
                 self.activity = "Thinking".into();
             }
@@ -171,7 +173,20 @@ impl App {
                 (Char('c'), _) if ctrl => {}
                 (_, Overlay::Selector(selector)) => selector.key(self, key)?,
                 (_, Overlay::Members { selected }) => self.members_key(selected, key),
-                (Esc | F(1), _) | (_, Overlay::Help) => {}
+                (Esc | F(1), _) => {}
+                (code, Overlay::Help(offset)) => {
+                    let page = self.viewport.height.saturating_sub(4).max(1) as usize;
+                    let offset = match code {
+                        Up => offset.saturating_sub(1),
+                        Down => offset.saturating_add(1),
+                        PageUp => offset.saturating_sub(page),
+                        PageDown => offset.saturating_add(page),
+                        Home => 0,
+                        End => usize::MAX,
+                        _ => offset,
+                    };
+                    self.overlay = Some(Overlay::Help(offset));
+                }
                 (
                     code,
                     Overlay::Skills {
@@ -233,7 +248,7 @@ impl App {
                     .scroll
                     .saturating_sub(self.transcript.page.saturating_sub(2).max(1))
             }
-            F(1) => self.overlay = Some(Overlay::Help),
+            F(1) => self.overlay = Some(Overlay::Help(0)),
             F(2) => self.overlay = Some(Overlay::skills()),
             F(3) if self.controller.group().is_some() => self.open_members(),
             Enter if key.modifiers.is_empty() => return self.submit(),

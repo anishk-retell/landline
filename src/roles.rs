@@ -13,6 +13,7 @@ use crate::{
     prompts,
 };
 
+const ROLE_DIR: &str = "role";
 const CONFIG: &str = "role_config.toml";
 const SOUL: &str = "SOUL.md";
 
@@ -56,10 +57,6 @@ fn normalize(name: &str) -> Result<String> {
         "Include a letter or number in the role name"
     );
     ensure!(id.len() <= 255, "Use a shorter role name");
-    ensure!(
-        !matches!(id.as_str(), "sessions" | "skills"),
-        "Landline already uses this directory name"
-    );
     Ok(id)
 }
 
@@ -72,6 +69,12 @@ fn check_directory(path: &Path) -> Result<()> {
         path.display()
     );
     Ok(())
+}
+
+fn prepare_role_dir(root: &Path) -> Result<PathBuf> {
+    let parent = private_dir(&root.join(ROLE_DIR))?;
+    check_directory(&parent)?;
+    Ok(parent)
 }
 
 fn read_file(path: &Path) -> Result<String> {
@@ -99,7 +102,8 @@ impl Profile {
     pub fn create(root: &Path, name: &str) -> Result<Self> {
         let name = name.trim();
         let id = normalize(name)?;
-        let dir = root.join(&id);
+        let parent = prepare_role_dir(root)?;
+        let dir = parent.join(&id);
         match dir.symlink_metadata() {
             Ok(_) => bail!("The directory {id} already exists. Choose another name."),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -113,7 +117,7 @@ impl Profile {
         let staged = tempfile::Builder::new()
             .prefix(".role-")
             .permissions(Permissions::from_mode(0o700))
-            .tempdir_in(root)?;
+            .tempdir_in(&parent)?;
         new_file(&staged.path().join(SOUL))?.write_all(prompts::initial_soul(name).as_bytes())?;
         new_file(&staged.path().join(CONFIG))?.write_all(toml::to_string(&config)?.as_bytes())?;
         fs::rename(staged.path(), &dir)
@@ -124,11 +128,11 @@ impl Profile {
         })
     }
 
-    fn read(root: &Path, id: &str) -> Result<Self> {
+    fn read(parent: &Path, id: &str) -> Result<Self> {
         // Session metadata is untrusted. Validate the identifier before using
         // it as a path, even when the session came from this machine.
         ensure!(normalize(id)? == id, "Invalid role directory name");
-        let dir = root.join(id);
+        let dir = parent.join(id);
         check_directory(&dir)?;
         let path = dir.join(CONFIG);
         let config: RoleConfig = toml::from_str(&read_file(&path)?)
@@ -148,7 +152,7 @@ impl Profile {
     }
 
     pub fn soul_path(&self, root: &Path) -> PathBuf {
-        root.join(&self.id).join(SOUL)
+        root.join(ROLE_DIR).join(&self.id).join(SOUL)
     }
 
     pub fn workspace(&self, root: &Path) -> Result<PathBuf> {
@@ -162,7 +166,9 @@ impl Profile {
 
 impl Role {
     pub fn load(root: &Path, id: &str) -> Result<Self> {
-        let profile = Profile::read(root, id)?;
+        let parent = root.join(ROLE_DIR);
+        check_directory(&parent)?;
+        let profile = Profile::read(&parent, id)?;
         let soul = read_file(&profile.soul_path(root))?;
         Ok(Self { profile, soul })
     }
@@ -170,7 +176,8 @@ impl Role {
 
 pub fn discover(root: &Path) -> Result<Catalog> {
     let mut catalog = Catalog::default();
-    for entry in fs::read_dir(root)? {
+    let parent = prepare_role_dir(root)?;
+    for entry in fs::read_dir(&parent)? {
         let entry = entry?;
         let name = entry.file_name();
         let Some(id) = name.to_str() else { continue };
@@ -186,7 +193,7 @@ pub fn discover(root: &Path) -> Result<Catalog> {
             }
             Ok(_) => {}
         }
-        match Profile::read(root, id) {
+        match Profile::read(&parent, id) {
             Ok(profile) => catalog.profiles.push(profile),
             Err(e) => catalog.warnings.push(format!("{e:#}")),
         }

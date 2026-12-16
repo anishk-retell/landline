@@ -1,46 +1,21 @@
 use ratatui::{
     prelude::*,
-    widgets::{Block, BorderType, Clear, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap},
 };
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::{App, Overlay, commands::skill_prefix, group, matching_skills, selectors};
+use super::{
+    App, Overlay, commands::skill_prefix, group, matching_skills, selectors, theme::*,
+    transcript::wrap,
+};
 use crate::controller::CompactionMode;
-
-const BASE: Color = Color::Rgb(13, 17, 26);
-pub const PANEL: Color = Color::Rgb(23, 30, 44);
-pub const EDGE: Color = Color::Rgb(55, 70, 91);
-pub const ACCENT: Color = Color::Rgb(99, 227, 194);
-pub const TEXT: Color = Color::Rgb(224, 231, 243);
-pub const MUTED: Color = Color::Rgb(144, 160, 185);
-pub const IRIS: Color = Color::Rgb(181, 163, 255);
-pub const GOLD: Color = Color::Rgb(244, 197, 120);
-pub const CORAL: Color = Color::Rgb(255, 144, 141);
-
-// Terminal widths are display cells, not byte or character counts.
-pub(super) fn fit(text: &str, columns: usize) -> String {
-    if text.width() <= columns {
-        return text.to_owned();
-    }
-    let mut left = columns.saturating_sub(1);
-    let mut result = String::new();
-    for glyph in text.graphemes(true) {
-        let Some(remaining) = left.checked_sub(glyph.width()) else {
-            break;
-        };
-        result.push_str(glyph);
-        left = remaining;
-    }
-    if columns > 0 {
-        result.push('…');
-    }
-    result
-}
 
 pub fn canvas(frame: &mut Frame) -> Rect {
     let screen = frame.area();
-    frame.render_widget(Block::new().bg(BASE), screen);
+    // Fill the fresh frame in one pass, without resolving a style per cell.
+    for cell in &mut frame.buffer_mut().content {
+        cell.set_bg(BASE);
+    }
     let margin = if screen.width >= 72 { 3 } else { 1 };
     let area = screen.inner(Margin::new(margin, u16::from(screen.height > 20)));
     let width = area.width.min(124);
@@ -61,81 +36,129 @@ pub fn canvas(frame: &mut Frame) -> Rect {
     area
 }
 
-pub fn brand() -> Span<'static> {
-    "▂▅▇▃  LANDLINE".fg(ACCENT).bold()
-}
-
 fn header(frame: &mut Frame, area: Rect, app: &App) {
-    if let Some(chat) = app.controller.group() {
-        return group::header(frame, area, app, chat);
+    let chat = app.controller.group();
+    let width = usize::from(area.width);
+    let mut title = if chat.is_some() && width < 52 {
+        Line::default()
+    } else if width < 39 {
+        Line::from("▂▅▇▃".fg(ACCENT))
+    } else {
+        brand()
+    };
+    let mut info = Line::default();
+    if let Some(group) = chat {
+        if !title.spans.is_empty() {
+            title.push_span("  /  ".fg(MUTED));
+        }
+        title.push_span("Group chat".fg(IRIS).bold());
+        info.push_span("F3".fg(TEXT));
+        let count = group.roster().len() + 1;
+        info.push_span(if width < 36 {
+            format!(" · {count}").fg(MUTED)
+        } else {
+            format!(" Members · {count}").fg(MUTED)
+        });
+    } else {
+        let selection = app.controller.selection();
+        let available = width.saturating_sub(title.width() + 2);
+        let name = app.controller.display_name();
+        if name.width() > available {
+            let short = if selection.model.is_empty() {
+                "CLI default"
+            } else {
+                &selection.model
+            };
+            info.push_span(fit(short, available).fg(TEXT));
+        } else {
+            info.push_span(name.fg(TEXT));
+        }
+        let effort = selection.effort.name();
+        let auth = selection.auth.label();
+        if info.width() + effort.len() + auth.len() + 24 <= available {
+            info.push_span(format!("   {effort} · {auth}").fg(MUTED));
+        }
     }
-    let env = app.controller.env();
-    let selection = app.controller.selection();
-    let mut meta = app.controller.display_name();
-    let details = format!(
-        "   /   {} · {}",
-        selection.effort.name(),
-        selection.auth.label()
-    );
-    if meta.width() + details.width() + 32 <= usize::from(area.width) {
-        meta.push_str(&details);
+    let path_width = width.saturating_sub(title.width() + info.width() + 7);
+    if path_width >= 5 {
+        let dir = &app.controller.env().cwd;
+        let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
+        title.push_span("  /  ".fg(MUTED));
+        title.push_span(fit(&name, path_width).fg(MUTED));
     }
-    let [left, right] = Layout::horizontal([
-        Constraint::Fill(1),
-        Constraint::Length(meta.width().min(usize::from(area.width.saturating_sub(17))) as u16),
-    ])
-    .areas(area);
-    let dir = env.cwd.file_name().unwrap_or_default().to_string_lossy();
-    frame.render_widget(
-        Line::from(vec![brand(), "   /   ".fg(EDGE), dir.into_owned().fg(TEXT)]),
-        left,
-    );
-    frame.render_widget(Line::from(meta).right_aligned().fg(MUTED), right);
+    frame.render_widget(title, area);
+    frame.render_widget(info.right_aligned(), area);
     if area.height > 1 {
+        let mut rule = area.y + 1;
+        if let Some(group) = chat {
+            group::roster_line(frame, Rect::new(area.x, rule, area.width, 1), group);
+            rule += 1;
+        }
         frame.render_widget(
-            Line::from("─".repeat(area.width as usize)).fg(EDGE),
-            Rect::new(area.x, area.y + 1, area.width, 1),
+            Block::new().borders(Borders::TOP).border_style(EDGE),
+            Rect::new(area.x, rule, area.width, 1),
         );
     }
 }
 
 fn landing(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines = Vec::new();
+    if area.height >= 10 && area.width >= 32 {
+        // A static waveform keeps the empty screen idle between keystrokes.
+        lines.push(Line::from(vec![
+            "▁▁▂▃▂▁".fg(EDGE),
+            "▂▄▆▄▂".fg(FIELD_EDGE),
+            "▃▅▇▃▆▂".fg(ACCENT),
+            "▃▆▄▂▃".fg(IRIS),
+            "▂▁▂▃▂▁▁".fg(EDGE),
+        ]));
+        lines.push(Line::default());
+    }
     if let Some(chat) = app.controller.group() {
-        return group::landing(frame, area, chat);
+        group::landing(&mut lines, area, chat);
+    } else {
+        let instructions = &app.controller.env().instructions;
+        let files = instructions.files.len() + usize::from(app.controller.profile().is_some());
+        let skills = instructions.skills.len();
+        lines.push(
+            Line::from(if area.width < 23 {
+                "What’s next?"
+            } else {
+                "What are we building?"
+            })
+            .fg(TEXT)
+            .bold(),
+        );
+        if area.height >= 5 {
+            let file_label = if area.width < 34 {
+                "file"
+            } else {
+                "instruction file"
+            };
+            lines.push(
+                Line::from(format!(
+                    "{files} {file_label}{}   ·   {skills} skill{}",
+                    if files == 1 { "" } else { "s" },
+                    if skills == 1 { "" } else { "s" },
+                ))
+                .fg(MUTED),
+            );
+        }
+        if area.width >= 44 && area.height >= 9 {
+            lines.push(Line::default());
+            lines.push(Line::from(vec![
+                "/".fg(ACCENT).bold(),
+                "  commands     ".fg(MUTED),
+                "F2".fg(ACCENT).bold(),
+                "  skills     ".fg(MUTED),
+                "F1".fg(ACCENT).bold(),
+                "  help".fg(MUTED),
+            ]));
+        }
     }
-    let instructions = &app.controller.env().instructions;
-    let mut lines = vec![
-        Line::from(vec![
-            "▁▂▂▃▂▁▁▃▅".fg(EDGE),
-            "▄▅▇▆▄▃▁▃▇▅".fg(ACCENT),
-            "▃▂▂▃▂▁▁".fg(EDGE),
-        ]),
-        Line::default(),
-        Line::from("What are we building?").fg(TEXT).bold(),
-        Line::default(),
-        Line::from(format!(
-            "{} instruction files   ·   {} skills",
-            instructions.files.len() + usize::from(app.controller.profile().is_some()),
-            instructions.skills.len()
-        ))
-        .fg(MUTED),
-    ];
-    if area.width >= 45 && area.height >= 11 {
-        lines.extend([
-            Line::default(),
-            Line::from(vec![
-                "/".fg(IRIS),
-                "  commands    ".fg(MUTED),
-                "/help".fg(IRIS),
-                "  shortcuts".fg(MUTED),
-            ]),
-        ]);
-    }
-    let start = area.y + area.height.saturating_sub(lines.len() as u16) / 2;
-    frame.render_widget(
-        Paragraph::new(lines).centered(),
-        Rect::new(area.x, start, area.width, area.bottom() - start),
-    );
+    let start = area.height.saturating_sub(lines.len() as u16) / 2;
+    let panel = Rect::new(area.x, area.y + start, area.width, area.height - start);
+    draw_rows(frame, panel, lines.into_iter().map(Line::centered));
 }
 
 fn status(frame: &mut Frame, area: Rect, app: &App) {
@@ -163,11 +186,13 @@ fn status(frame: &mut Frame, area: Rect, app: &App) {
                 spans.push(format!("Next @{next}{more}   ").fg(MUTED));
             }
         }
-        spans.push(app.activity.clone().fg(TEXT));
+        let action = if !app.controller.partial().text.is_empty() && app.activity == "Thinking" {
+            "Replying"
+        } else {
+            app.activity.as_str()
+        };
+        spans.push(action.fg(TEXT));
         spans.push(format!("   {}s", elapsed.as_secs()).fg(MUTED));
-    } else if app.status.is_empty() && app.controller.compaction() != Some(CompactionMode::Sync) {
-        spans.push(" ●  ".fg(ACCENT));
-        spans.push("Ready".fg(MUTED));
     }
     if app.awake.active() {
         spans.push("   ☼ Awake".fg(GOLD));
@@ -178,7 +203,7 @@ fn status(frame: &mut Frame, area: Rect, app: &App) {
             CompactionMode::Async => "   ◌  Summarizing in background".fg(IRIS),
         });
     }
-    if !app.status.is_empty() && !matches!(app.overlay, Some(Overlay::Selector(_))) {
+    if !app.status.is_empty() && app.overlay.is_none() {
         spans.push(
             format!(
                 "  {}",
@@ -187,7 +212,7 @@ fn status(frame: &mut Frame, area: Rect, app: &App) {
             .fg(GOLD),
         );
     }
-    if app.transcript.scroll > 0 {
+    if app.transcript.scroll > 0 && app.overlay.is_none() {
         spans.push(format!("   ↑ {} lines", app.transcript.scroll).fg(GOLD));
     }
     frame.render_widget(Line::from(spans), area);
@@ -199,6 +224,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     app.viewport = area;
+    // A focused dialog occupies the screen. Leave the draft and conversation
+    // in place without laying them out behind the dialog on every keypress.
+    if app.overlay.is_some() {
+        modal(frame, area, app);
+        if app.controller.active() && area.bottom() < frame.area().bottom() {
+            status(frame, Rect::new(area.x, area.bottom(), area.width, 1), app);
+        }
+        return;
+    }
     let chat = app.controller.group();
     let roster = chat.map_or(&[][..], |chat| chat.roster());
     let input = app.editor.layout(app.editor_width());
@@ -212,22 +246,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ])
     .areas(area);
     header(frame, top, app);
-    if app.transcript.messages.is_empty() && app.controller.partial().text.is_empty() {
-        landing(frame, history, app);
-    } else {
+    let empty = app.transcript.messages.is_empty() && app.controller.partial().text.is_empty();
+    if !empty {
         app.transcript
             .draw(frame, history, app.controller.partial(), roster);
     }
-    palette(frame, history, app);
+    let menu = group::palette(frame, history, app).or_else(|| palette(frame, history, app));
+    if empty && menu.is_none() {
+        landing(frame, history, app);
+    }
     status(frame, state, app);
 
     let busy =
         app.controller.running() || app.controller.compaction() == Some(CompactionMode::Sync);
-    let border = if busy { IRIS } else { ACCENT };
-    let mut composer = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(border)
-        .bg(PANEL);
+    let mut composer = field(if busy { DIALOG_EDGE } else { FIELD_EDGE });
     if let Some(chat) = chat
         && !app.editor.text.trim().is_empty()
         && !app.editor.text.starts_with('/')
@@ -240,124 +272,125 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     frame.render_widget(composer, compose);
     let first = (input.row + 1).saturating_sub(height as usize);
-    let rows: Vec<_> = input
-        .rows
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(height as usize)
-        .map(|(i, row)| {
-            let leader = if i == 0 {
-                " ❯ ".fg(border)
+    let content = input.rows.iter().enumerate().skip(first).map(|(i, row)| {
+        let leader = if i == 0 {
+            " ❯ ".fg(if busy { IRIS } else { ACCENT })
+        } else {
+            "   ".into()
+        };
+        let mut line = Line::from(leader);
+        if app.editor.text.is_empty() {
+            let placeholder = if chat.is_some() && area.width < 40 {
+                "Note or @name"
+            } else if chat.is_some() {
+                "Post a note or @mention an agent…"
+            } else if busy {
+                "Draft the next message…"
             } else {
-                "   ".fg(border)
+                "Ask Landline…"
             };
-            let mut spans = vec![leader];
-            if app.editor.text.is_empty() {
-                spans.push(
-                    (if chat.is_some() && area.width < 40 {
-                        "Note or @name"
-                    } else if chat.is_some() {
-                        "Post a note or @mention an agent…"
-                    } else if busy {
-                        "Draft the next message…"
-                    } else {
-                        "Ask Landline…"
-                    })
-                    .fg(MUTED),
-                );
-            } else {
-                spans.extend(group::highlight(row, roster, Style::new().fg(TEXT)));
-            }
-            Line::from(spans)
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(rows), compose.inner(Margin::new(1, 1)));
-    let action = if busy && chat.is_some() && area.width >= 25 {
-        "Esc stop group"
-    } else if busy {
-        "Esc stop"
-    } else if chat.is_some() {
-        "Enter post"
-    } else {
-        "Enter send"
-    };
-    let [keys, help] =
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(9)]).areas(hints);
-    let mut controls = Line::from(format!(" {action}")).fg(TEXT);
-    let tools = if app.transcript.expanded {
-        "Ctrl+T collapse"
-    } else {
-        "Ctrl+T tools"
-    };
-    for label in [
-        chat.map(|_| "@ mention"),
-        chat.map(|_| "F3 members"),
-        Some("Ctrl+J newline"),
-        Some("PgUp/Dn scroll"),
-        Some(tools),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if controls.width() + 3 + label.width() <= keys.width as usize {
-            controls.push_span(format!("   {label}").fg(MUTED));
+            line.push_span(placeholder.fg(MUTED));
+        } else if roster.is_empty() || !row.contains('@') {
+            line.push_span((*row).fg(TEXT));
+        } else {
+            line.spans
+                .extend(group::highlight(row, roster, Style::new().fg(TEXT)));
         }
-    }
-    frame.render_widget(controls, keys);
-    frame.render_widget(Line::from("F1 help ").fg(MUTED).right_aligned(), help);
-    if let Some(overlay) = &app.overlay {
-        modal(frame, area, app, overlay);
+        line
+    });
+    draw_rows(frame, compose.inner(Margin::new(1, 1)), content);
+
+    if let Some(keys) = menu {
+        frame.render_widget(keys, hints);
     } else {
-        frame.set_cursor_position((
-            compose.x + 4 + input.col as u16,
-            compose.y + 1 + (input.row - first) as u16,
-        ));
+        footer(frame, hints, app, busy);
     }
+    frame.set_cursor_position((
+        compose.x + 4 + input.col as u16,
+        compose.y + 1 + (input.row - first) as u16,
+    ));
 }
 
-fn palette(frame: &mut Frame, area: Rect, app: &App) {
-    if area.height < 2 || group::palette(frame, area, app) {
-        return;
+fn footer(frame: &mut Frame, area: Rect, app: &App, busy: bool) {
+    let group = app.controller.group().is_some();
+    let action = if busy {
+        (
+            "Esc",
+            if group && area.width >= 28 {
+                "stop group"
+            } else {
+                "stop"
+            },
+        )
+    } else {
+        ("Enter", if group { "post" } else { "send" })
+    };
+    let ready = !app.controller.active() && app.status.is_empty() && area.width >= 56;
+    let mut end = Line::from(vec!["F1 ".fg(TEXT), "help ".fg(MUTED)]);
+    if ready {
+        end.push_span("  ● ".fg(ACCENT));
+        end.push_span("Ready ".fg(MUTED));
     }
+    let keys = shortcuts(
+        area.width.saturating_sub(end.width() as u16 + 1),
+        [
+            Some(action),
+            group.then_some(("@", "mention")),
+            Some(("Ctrl+J", "newline")),
+            Some((
+                "Ctrl+T",
+                if app.transcript.expanded {
+                    "collapse"
+                } else {
+                    "tools"
+                },
+            )),
+            Some(("PgUp/Dn", "scroll")),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    frame.render_widget(keys, area);
+    frame.render_widget(end.right_aligned(), area);
+}
+
+fn palette(frame: &mut Frame, area: Rect, app: &App) -> Option<Line<'static>> {
     let items = app.suggestions();
     if items.is_empty() {
-        return;
+        return None;
     }
-    let count = items.len().min(area.height as usize - 1).min(7);
     let selected = app.palette.selected.min(items.len() - 1);
-    let start = selected.saturating_sub(count / 2).min(items.len() - count);
-    let panel = Rect::new(
-        area.x,
-        area.bottom() - count as u16 - 1,
-        area.width,
-        count as u16 + 1,
-    );
-    frame.render_widget(Clear, panel);
-    let mut rows = Vec::new();
-    for (i, item) in items.iter().enumerate().skip(start).take(count) {
-        let active = i == selected;
-        let name = format!("/{:<20}", item.name);
-        let line = Line::from(vec![
-            if active {
-                " ▸ ".fg(ACCENT)
-            } else {
-                "   ".fg(MUTED)
-            },
-            name.fg(if active { ACCENT } else { TEXT }).bold(),
-            format!("  {}", item.description).fg(if active { TEXT } else { MUTED }),
-        ]);
-        rows.push(if active { line.bg(EDGE) } else { line });
-    }
-    rows.push(
-        Line::from(format!(
-            "   {}/{}    ↑↓ select    Tab complete    Enter choose    Esc close",
-            selected + 1,
-            items.len()
-        ))
-        .fg(MUTED),
-    );
-    frame.render_widget(Paragraph::new(rows).bg(PANEL), panel);
+    let width = usize::from(area.width);
+    let name_width = 21.min(width.saturating_sub(3));
+    let detail_width = width.saturating_sub(name_width + 6);
+    Some(completions(
+        frame,
+        area,
+        items.len(),
+        selected,
+        "choose",
+        |i, active| {
+            let item = &items[i];
+            let name = fit(&format!("/{}", item.name), name_width);
+            let mut line = Line::from(vec![
+                if active {
+                    " ▸ ".fg(ACCENT)
+                } else {
+                    "   ".into()
+                },
+                format!("{name:<name_width$}").fg(if active { ACCENT } else { TEXT }),
+            ]);
+            if detail_width >= 7 {
+                line.push_span("  ");
+                line.push_span(fit(item.description, detail_width).fg(if active {
+                    TEXT
+                } else {
+                    MUTED
+                }));
+            }
+            if active { line.bg(SELECTED) } else { line }
+        },
+    ))
 }
 
 const SHORTCUTS: &[(&str, &str)] = &[
@@ -381,98 +414,148 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ),
 ];
 
-fn modal(frame: &mut Frame, area: Rect, app: &App, overlay: &Overlay) {
-    // Help can use the outer vertical margins on a 24-row terminal.
-    let area = if matches!(overlay, Overlay::Help) {
-        Rect {
-            x: area.x,
-            width: area.width,
-            ..frame.area()
-        }
-    } else {
-        area
-    };
-    let width = area.width.min(78);
-    let height = match overlay {
-        Overlay::Help => area.height.min(
-            (SHORTCUTS.len()
-                + app.commands().count()
-                + 4
-                + usize::from(app.controller.group().is_some())) as u16,
-        ),
-        _ => area.height.min(22),
-    };
-    let panel = Rect::new(
-        area.x + (area.width - width) / 2,
-        area.y + (area.height - height) / 2,
-        width,
-        height,
-    );
-    let inner = panel.inner(Margin::new(2, 1));
-    let mut lines = Vec::new();
-    let title = match overlay {
-        Overlay::Selector(selector) => return selectors::draw(frame, area, app, selector),
+fn modal(frame: &mut Frame, area: Rect, app: &mut App) {
+    match app.overlay.as_ref().unwrap() {
+        Overlay::Selector(selector) => selectors::draw(frame, area, app, selector),
         Overlay::Members { selected } => {
-            return group::members(frame, area, app.controller.group().unwrap(), *selected);
+            group::members(frame, area, app.controller.group().unwrap(), *selected)
         }
-        Overlay::Help => {
-            if app.controller.group().is_some() {
-                lines.push(Line::from(vec![
-                    format!("{:<21}", "@ · F3").fg(ACCENT),
-                    "Mention agents · group members and invitations".fg(TEXT),
-                ]));
-            }
-            for &(key, detail) in SHORTCUTS {
-                lines.push(Line::from(vec![
-                    format!("{key:<21}").fg(ACCENT),
-                    detail.fg(TEXT),
-                ]));
-            }
-            for command in app.commands() {
-                lines.push(Line::from(vec![
-                    format!("/{:<20}", command.name).fg(ACCENT),
-                    command.description.fg(TEXT),
-                ]));
-            }
-            if lines.len() + 1 < inner.height as usize {
-                lines.push(Line::default());
-            }
-            lines.push(Line::from("Tools run without approval. Use trusted projects.").fg(GOLD));
-            " Shortcuts ".to_owned()
+        Overlay::Help(offset) => {
+            // Allow a complete shortcuts list on a 24-row terminal, but
+            // leave the bottom margin for live activity during a turn.
+            let area = if app.controller.active() {
+                area
+            } else {
+                Rect {
+                    x: area.x,
+                    width: area.width,
+                    ..frame.area()
+                }
+            };
+            let offset = help(frame, area, app, *offset);
+            app.overlay = Some(Overlay::Help(offset));
         }
-        Overlay::Skills { search, selected } => {
-            let title = format!(" Skills  /  {search} ");
-            let skills = matching_skills(&app.controller.env().instructions, search);
-            lines.push(
-                Line::from("Type to filter   ↑↓ select   Enter insert   Esc close").fg(MUTED),
-            );
-            lines.push(Line::default());
-            if skills.is_empty() {
-                lines.push(Line::from("No matching skills").fg(MUTED));
+        Overlay::Skills { search, selected } => skills(frame, area, app, search, *selected),
+    }
+}
+
+fn help(frame: &mut Frame, area: Rect, app: &App, offset: usize) -> usize {
+    let width = area.width.min(78);
+    let cols = width as usize - 4;
+    let mut lines = Vec::new();
+    let mut entry = |key: &str, description: &str| {
+        let stacked = cols < 46;
+        let indent = if stacked { 2 } else { 21 };
+        if stacked {
+            for line in wrap(key, cols) {
+                lines.push(Line::from(line).fg(ACCENT));
             }
-            let count = (inner.height.saturating_sub(2) as usize / 2).max(1);
-            let first = selected
-                .saturating_sub(count / 2)
-                .min(skills.len().saturating_sub(count));
-            for (index, skill) in skills.iter().enumerate().skip(first).take(count) {
-                let prefix = skill_prefix(&skill.name);
-                let name = if *selected == index {
-                    format!("▸ {prefix}{}", skill.name).fg(ACCENT).bold()
-                } else {
-                    format!("  {prefix}{}", skill.name).fg(TEXT)
-                };
-                lines.push(Line::from(name));
-                lines.push(Line::from(format!("  {}", skill.description)).fg(MUTED));
-            }
-            title
+        }
+        for (i, part) in wrap(description, cols - indent).into_iter().enumerate() {
+            let label = if i == 0 && !stacked { key } else { "" };
+            lines.push(Line::from(vec![
+                format!("{label:<indent$}").fg(ACCENT),
+                part.fg(TEXT),
+            ]));
         }
     };
-    frame.render_widget(Clear, panel);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(IRIS)
-        .title(title.fg(IRIS).bold())
-        .bg(PANEL);
-    frame.render_widget(block, panel);
-    frame.render_widget(Paragraph::new(lines), inner);
+    if app.controller.group().is_some() {
+        entry("@ · F3", "Mention agents · group members and invitations");
+    }
+    for &(key, description) in SHORTCUTS {
+        entry(key, description);
+    }
+    for command in app.commands() {
+        entry(&format!("/{}", command.name), command.description);
+    }
+    let warning = "Tools run without approval. Use trusted projects.";
+    lines.extend(
+        wrap(warning, cols)
+            .into_iter()
+            .map(|line| Line::from(line).fg(GOLD)),
+    );
+
+    let height = area.height.min(lines.len() as u16 + 4);
+    let panel = area.centered(Constraint::Length(width), Constraint::Length(height));
+    dialog(frame, panel, "Shortcuts");
+    let inner = panel.inner(Margin::new(2, 1));
+    let [list, keys] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+    let max_offset = lines.len().saturating_sub(list.height as usize);
+    let offset = offset.min(max_offset);
+    draw_rows(frame, list, lines.into_iter().skip(offset));
+    let hint = shortcuts(
+        keys.width,
+        [
+            (max_offset > 0).then_some(("↑↓", "scroll")),
+            Some(("Esc", "close")),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    frame.render_widget(hint, keys);
+    offset
+}
+
+fn skills(frame: &mut Frame, area: Rect, app: &App, search: &str, selected: usize) {
+    let entries = matching_skills(&app.controller.env().instructions, search);
+    let width = area.width.min(78);
+    // Filtering should not move the search field under the user's eyes.
+    let capacity = app.controller.env().instructions.skills.len().clamp(1, 8);
+    let height = area.height.min((capacity * 2 + 6) as u16);
+    let panel = area.centered(Constraint::Length(width), Constraint::Length(height));
+    dialog(frame, panel, "Skills");
+    let inner = panel.inner(Margin::new(2, 1));
+    let [query, _, list, _, keys] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let input = if search.is_empty() {
+        "Type to filter…".fg(MUTED)
+    } else {
+        fit_tail(search, query.width.saturating_sub(3) as usize).fg(TEXT)
+    };
+    frame.render_widget(Line::from(vec![" ❯ ".fg(ACCENT), input]), query);
+    let visible = (list.height as usize / 2).max(1);
+    let first = selected
+        .saturating_sub(visible / 2)
+        .min(entries.len().saturating_sub(visible));
+    if entries.is_empty() {
+        let message = if list.width < 21 {
+            "   No matches"
+        } else {
+            "   No matching skills"
+        };
+        frame.render_widget(Line::from(message).fg(MUTED), list);
+        frame.render_widget(shortcuts(keys.width, [("Esc", "close")]), keys);
+        return;
+    }
+    let lines = entries
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+        .flat_map(|(index, skill)| {
+            let prefix = skill_prefix(&skill.name);
+            let active = selected == index;
+            let label = if active { " ▸ " } else { "   " };
+            let name = format!("{label}{prefix}{}", skill.name);
+            let detail = fit(&skill.description, list.width.saturating_sub(4) as usize);
+            let mut heading = Line::from(name).fg(if active { ACCENT } else { TEXT });
+            let mut detail = Line::from(format!("   {detail}")).fg(MUTED);
+            if active {
+                heading = heading.bg(SELECTED).bold();
+                detail = detail.bg(SELECTED);
+            }
+            [heading, detail]
+        });
+    draw_rows(frame, list, lines);
+    let hint = shortcuts(
+        keys.width,
+        [("Enter", "insert"), ("↑↓", "select"), ("Esc", "close")],
+    );
+    frame.render_widget(hint, keys);
 }

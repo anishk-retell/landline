@@ -38,7 +38,7 @@ Keep Ratatui and Crossterm out of session and provider logic. Render the control
 
 ## Roles
 
-- `src/roles.rs` owns normalized directory names, role discovery, creation, `role_config.toml`, loading `SOUL.md` and persistent per-role workspaces. Preserve the original name for display. Keep role files and workspaces outside session cleanup.
+- `src/roles.rs` owns normalized directory names, role discovery, creation, `role_config.toml`, loading `SOUL.md` and persistent per-role workspaces. Store role files in `~/.landline/role/<normalized-name>/` and workspaces in `~/.landline/role_workspaces/<normalized-name>/`. Preserve the original name for display. Keep role files and workspaces outside session cleanup.
 - `/role` manages the catalog. The `/model` picker applies at most one role together with the model and effort. Validate the full selection and load its instructions before committing changes. Each running turn keeps its own role snapshot.
 - Save the role identifier as session metadata and the display name on each assistant message. Only the active role's instructions belong in the system prompt. Keep role changes and display names out of model-facing history and compaction message counts.
 
