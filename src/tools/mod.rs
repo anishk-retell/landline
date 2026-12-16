@@ -23,8 +23,6 @@ mod get_session_workspace;
 mod load_skill;
 #[path = "read_file/lib.rs"]
 mod read_file;
-#[path = "spawn_agent/lib.rs"]
-mod spawn_agent;
 #[path = "terminal/lib.rs"]
 mod terminal;
 #[path = "write_file/lib.rs"]
@@ -50,7 +48,6 @@ pub struct Tool {
     pub description: &'static str,
     pub schema: Value,
     action: Action,
-    main_only: bool,
     describe: fn(&Call, Option<&str>) -> String,
 }
 
@@ -71,18 +68,12 @@ impl Tool {
             description,
             schema,
             action,
-            main_only: false,
             describe: default_detail,
         }
     }
 
     fn describe(mut self, describe: fn(&Call, Option<&str>) -> String) -> Self {
         self.describe = describe;
-        self
-    }
-
-    fn main_only(mut self) -> Self {
-        self.main_only = true;
         self
     }
 }
@@ -97,16 +88,15 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         get_global_workspace::definition(),
         load_skill::definition(),
         decline_to_respond::definition(),
-        spawn_agent::definition(),
     ]
 });
 
-pub fn definitions(worker: bool) -> impl Iterator<Item = &'static Tool> {
-    TOOLS.iter().filter(move |tool| !worker || !tool.main_only)
+pub fn definitions() -> &'static [Tool] {
+    &TOOLS
 }
 
-fn lookup(agent: &Agent, name: &str) -> Option<&'static Tool> {
-    definitions(agent.is_worker()).find(|tool| tool.name == name)
+fn lookup(name: &str) -> Option<&'static Tool> {
+    definitions().iter().find(|tool| tool.name == name)
 }
 
 fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
@@ -135,8 +125,8 @@ async fn dispatch(agent: &Agent, request: Request<'_>) -> Result<String> {
     match request {
         Request::SkillCommand(command) => terminal::capture(agent, command).await,
         Request::Tool(call, source) => {
-            let tool = lookup(agent, &call.name)
-                .with_context(|| format!("Unknown tool: {}", call.name))?;
+            let tool =
+                lookup(&call.name).with_context(|| format!("Unknown tool: {}", call.name))?;
             let Action::Run(run) = tool.action else {
                 bail!("Turn control cannot run as an ordinary tool");
             };
@@ -154,7 +144,7 @@ fn default_detail(call: &Call, _: Option<&str>) -> String {
 }
 
 pub fn detail(call: &Call, output: Option<&str>) -> String {
-    match TOOLS.iter().find(|tool| tool.name == call.name) {
+    match lookup(&call.name) {
         Some(tool) => (tool.describe)(call, output),
         None => default_detail(call, output),
     }
@@ -193,7 +183,7 @@ pub enum Outcome {
 // Both direct APIs and the subscription bridge use the same turn semantics.
 pub async fn execute(agent: &Agent, text: String, calls: Vec<Call>) -> Result<Outcome> {
     for call in &calls {
-        if let Some(tool) = lookup(agent, &call.name)
+        if let Some(tool) = lookup(&call.name)
             && let Action::Finish(finish) = tool.action
         {
             return Ok(Outcome::Finished(finish()));

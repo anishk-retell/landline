@@ -19,7 +19,6 @@ struct Metadata {
     disable_model_invocation: bool,
     user_invocable: Option<bool>,
     arguments: Vec<String>,
-    context: Option<String>,
 }
 
 pub struct Skill {
@@ -29,7 +28,6 @@ pub struct Skill {
     pub automatic: bool,
     pub visible: bool,
     arguments: Vec<String>,
-    pub fork: bool,
 }
 
 pub struct Invocation {
@@ -119,7 +117,6 @@ impl Skill {
             description,
             path,
             automatic: implicit && !meta.disable_model_invocation,
-            fork: meta.context.as_deref() == Some("fork"),
             visible: meta.user_invocable.unwrap_or(true),
             arguments: meta.arguments,
         })
@@ -336,9 +333,6 @@ impl Instructions {
                 selected.push(name);
             }
             rest = tail.trim_start();
-            if skill.fork {
-                break;
-            }
         }
         let mut calls: Vec<_> = selected
             .into_iter()

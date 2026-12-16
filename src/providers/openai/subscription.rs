@@ -20,6 +20,10 @@ impl Subscription for OpenAI {
             "-c",
             "features.shell_tool=false",
             "-c",
+            "features.multi_agent=false",
+            "-c",
+            "features.multi_agent_v2=false",
+            "-c",
             "approval_policy=\"never\"",
         ]);
         if let Some(Bridge { exe, args }) = bridge {

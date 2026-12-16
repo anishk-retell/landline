@@ -22,7 +22,7 @@ pub trait Api {
         max_tokens: u32,
         system: &str,
         snapshot: &Snapshot,
-        tools: &[&Tool],
+        tools: &[Tool],
     ) -> Value;
     fn decoder(&self) -> Box<dyn Decoder>;
     fn tool_result(&self, call: &Call, output: &str, failed: bool) -> Value;
@@ -45,9 +45,11 @@ pub async fn ask(
         .key
         .as_ref()
         .with_context(|| format!("Use /provider to sign in or set {}", provider.key_var()))?;
-    let tools: Vec<_> = agent
-        .map(|a| tools::definitions(a.is_worker()).collect())
-        .unwrap_or_default();
+    let tools = if agent.is_some() {
+        tools::definitions()
+    } else {
+        &[]
+    };
     let build = |context: &Snapshot| {
         let instructions = prompts::with_summary(system, &context.summary);
         provider.body(
@@ -55,7 +57,7 @@ pub async fn ask(
             env.config.max_output_tokens,
             &instructions,
             context,
-            &tools,
+            tools,
         )
     };
     let mut through = snapshot.through;

@@ -36,9 +36,6 @@ tool_output_bytes = 32768
 # Terminate a shell if a command takes longer than this many seconds.
 command_timeout_seconds = 120
 
-# Number of independent workers a spawn_agent call may start in parallel.
-max_subagents = 4
-
 # Show expanded tool results initially. Toggle with Ctrl+T.
 expand_tools = false
 

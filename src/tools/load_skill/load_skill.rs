@@ -3,10 +3,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    agent::{Agent, Turn},
+    agent::Agent,
     context::{Invocation, Part},
     prompts,
-    session::{Call, Message},
+    session::Call,
     tools,
 };
 
@@ -44,15 +44,9 @@ pub async fn run(agent: &Agent, args: &Value, source: tools::Source) -> Result<S
             }
         }
     }
-    let content = prompts::skill(skill, &body, if used_args { "" } else { args });
-    if skill.fork && !agent.is_worker() {
-        let worker = agent.worker(1);
-        worker.record(Message::User(content))?;
-        match worker.run().await? {
-            Turn::Answer(answer) => Ok(answer),
-            Turn::Declined => Ok(String::new()),
-        }
-    } else {
-        Ok(content)
-    }
+    Ok(prompts::skill(
+        skill,
+        &body,
+        if used_args { "" } else { args },
+    ))
 }

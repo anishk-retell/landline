@@ -36,7 +36,7 @@ impl Api for Claude {
         max_tokens: u32,
         system: &str,
         snapshot: &Snapshot,
-        tools: &[&Tool],
+        tools: &[Tool],
     ) -> Value {
         let mut messages = Vec::new();
         for message in &snapshot.messages {

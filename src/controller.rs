@@ -10,7 +10,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    agent::{Agent, Environment, Event, Turn},
+    agent::{Agent, Environment, Event},
     config::Args,
     providers::{Accounts, Auth, Effort, Models, ProviderId, Selection, VerifiedKey},
     session::{History, Message},
@@ -43,7 +43,7 @@ pub struct Controller {
     accounts: Accounts,
     models: Models,
     events: UnboundedReceiver<Event>,
-    job: Option<JoinHandle<Result<Turn>>>,
+    job: Option<JoinHandle<Result<()>>>,
     compaction: Option<CompactionMode>,
     partial: String,
 }
@@ -210,8 +210,8 @@ impl Controller {
         // A completed turn may still have deltas queued ahead of its final message.
         self.drain(updates);
         let error = match result {
-            Ok(Ok(Turn::Answer(_))) => return,
-            Ok(Ok(Turn::Declined)) => {
+            Ok(Ok(())) => {
+                // A silent turn can end without a final assistant message.
                 self.partial.clear();
                 return;
             }

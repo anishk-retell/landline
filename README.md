@@ -90,8 +90,8 @@ the repository root down to the session directory. Use `/skills` to see
 discovered `SKILL.md` files from `.agents/skills`, `.codex/skills`,
 `.claude/skills`, and `.landline/skills`. Invoke a skill with `$name` or
 `/name arguments`. The model can load relevant skills on demand. Skill
-commands run at invocation time. Forked skills and parallel subagents share
-the project and workspaces, with separate conversations and shells.
+commands run at invocation time. All skills load into the current
+conversation, even when their frontmatter specifies `context: fork`.
 
 The first message starts a local transcript under `~/.landline/sessions/`.
 Transcripts include tool arguments and output and can contain sensitive data.

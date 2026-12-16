@@ -10,18 +10,27 @@
 - Automatic parallel compaction: (prompt driven, prompts the agent to generate a summary of the current session). 
 - Session resumption (via --resume for sessions within the cwd or --resume-all to see all sessions) 
 - Automatic session cleanup after 90 days of inactivcity. 
-- Spaning subagents. 
 - Tools
     - Terminal (2 tools really, start shell and submit command) 
     - Read file 
     - Write file 
     - Get Session Workspace (just creates a directory in ~/.landline/session_workspaces/ that the agent can use for session-wide scripts, docs, memories, etc/. This directory should be cleaned up along with sessions).
+    - Get Role Workspace (creates and returns ~/.landline/role_workspaces/)
     - Get Global Workspace (creates and reutrns ~/.landline/global_workspace/ this workspace is shared by all sessions and persists forever. It can be used for persistant tools, memories, etc). 
 - A config 'keep computer active while agent running' (false by default) 
+- Display Name. This should just be provider and model name. The role name (if role is set) should also be included before provider and model name. 
 - A '/' command system like many other harnesses have. (FINISHED)
     - `/provider` (does what you'd expect, allows user to signin with a provider) (FINISHED)
-    - `/model` (model & reasoning effort selector) (FINISHED)
+    - `/model` (model, reasoning effort selector and optionally role selector) (FINISHED)
     - `/compact [sync|async]` (runs a compaction. Sync by default) (FINISHED)
+    - `/role` (allows viewing and creating roles. Creation should just involve setting a name. users can edit `SOUL.md` directly). 
+- Role
+    - Roles should have their data in `~/.landline/<role-name-normalized>/`
+    - Each role should have a `SOUL.md` file auto populated with the role's name (non-normalized)
+    - Whenever a role is added to a session (either GC, or selected from the model selector in a normal session), it should automatically load the `SOUL.md` file. 
+    - Also maintain a `role_config.toml` file. This should just contain the non-normalized name for now. 
+    - An agent can only have 0 or 1 role (in normal or GC context). 
+
 
 ## Architecture
 - All prompts (except for tool descriptions) should go in src/prompts.rs
@@ -34,3 +43,10 @@
 - Permissions system. For now, everything is allowed. 
 - Group Chat Mode
     - This is a seperate chat type (the current one can be of type 'normal')
+    - You can create a chat of this type by running `ll gc`
+    - When you're dropped in, you will be the only person in the GC (no agents yet)
+    - You can add agents via the `/add_participant` command (only available in GC). This will allow you to select a model & reasoning level as well as optionally a role and optionally a name. 
+    - Whenever you send a message, it triggers an agent turn for all agents in the chat. The prompt for GC should tell agents to use the decline to respond tool unless the message addresses them directly. 
+    - All messages and tool calls should be saved to the session history. However, for any given agent, they should only see their own tool calls (but all messages by the human user and all agents). 
+
+

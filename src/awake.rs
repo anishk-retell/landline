@@ -3,7 +3,7 @@ use std::process::Stdio;
 use anyhow::{Context, Result, bail};
 use tokio::process::{Child, Command};
 
-/// Own one OS sleep assertion for the whole TUI, including parallel workers.
+/// Hold one OS sleep assertion across turns and background summaries.
 /// The OS releases it on process exit even if the terminal is closed abruptly.
 #[derive(Default)]
 pub struct Awake {

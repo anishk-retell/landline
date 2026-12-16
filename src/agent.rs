@@ -4,7 +4,6 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use futures_util::future::BoxFuture;
 use tokio::{sync::mpsc::UnboundedSender, task::JoinHandle};
 use uuid::Uuid;
 
@@ -45,8 +44,8 @@ pub enum Compaction {
     Empty,
 }
 
-// A dropped worker must not leave a summary request or its provider running.
-// Only agents own this handle. The task itself never keeps its owner alive.
+// Dropping the session cancels its summary. The task holds only a weak
+// reference to this handle so it cannot keep itself alive.
 #[derive(Default)]
 struct SummaryJob(Mutex<Option<JoinHandle<()>>>);
 
@@ -65,7 +64,6 @@ pub struct Agent {
     pub shells: Arc<Shells>,
     history: Arc<Mutex<History>>,
     events: UnboundedSender<Event>,
-    worker: Option<usize>,
     summary: Arc<SummaryJob>,
 }
 
@@ -83,36 +81,15 @@ impl Agent {
             shells: Arc::default(),
             summary: Arc::default(),
             events,
-            worker: None,
         }
-    }
-
-    pub fn worker(&self, id: usize) -> Self {
-        Self {
-            history: Arc::default(),
-            shells: Arc::default(),
-            summary: Arc::default(),
-            worker: Some(id),
-            ..self.clone()
-        }
-    }
-
-    pub fn is_worker(&self) -> bool {
-        self.worker.is_some()
     }
 
     fn emit(&self, event: Event) {
-        if !self.is_worker() {
-            let _ = self.events.send(event);
-        }
+        let _ = self.events.send(event);
     }
 
     pub fn activity(&self, text: &str) {
-        let message = match self.worker {
-            Some(id) => format!("Worker {id} · {text}"),
-            None => text.to_owned(),
-        };
-        let _ = self.events.send(Event::Activity(message));
+        self.emit(Event::Activity(text.to_owned()));
     }
 
     pub fn delta(&self, text: &str) {
@@ -151,7 +128,7 @@ impl Agent {
             return Compaction::Empty;
         };
         self.emit(Event::Compacting);
-        let events = (!self.is_worker()).then(|| self.events.clone());
+        let events = self.events.clone();
         let history = self.history.clone();
         let env = self.env.clone();
         let selection = self.selection.clone();
@@ -173,9 +150,7 @@ impl Agent {
                 Turn::Declined => anyhow::bail!("Expected a summary"),
             });
             *current = None;
-            if let Some(events) = events {
-                let _ = events.send(Event::Compacted(outcome.map(|_| through)));
-            }
+            let _ = events.send(Event::Compacted(outcome.map(|_| through)));
         }));
         Compaction::Started
     }
@@ -196,22 +171,19 @@ impl Agent {
         self.history.lock().unwrap().updated_context(through)
     }
 
-    // Box the recursive edge: a tool call can drive a new worker conversation.
-    pub fn run(&self) -> BoxFuture<'_, Result<Turn>> {
-        Box::pin(async move {
-            let system = prompts::system(&self.env.cwd, &self.env.instructions, self.is_worker());
-            self.activity("Thinking");
-            let context = self.history.lock().unwrap().snapshot();
-            let turn =
-                providers::ask(&self.env, &self.selection, &system, &context, Some(self)).await?;
-            if let Turn::Answer(text) = &turn {
-                ensure!(
-                    !text.trim().is_empty(),
-                    "The provider returned an empty answer"
-                );
-                self.record(Message::Assistant(text.clone()))?;
-            }
-            Ok(turn)
-        })
+    pub async fn run(&self) -> Result<()> {
+        let system = prompts::system(&self.env.cwd, &self.env.instructions);
+        self.activity("Thinking");
+        let context = self.history.lock().unwrap().snapshot();
+        let turn =
+            providers::ask(&self.env, &self.selection, &system, &context, Some(self)).await?;
+        if let Turn::Answer(text) = turn {
+            ensure!(
+                !text.trim().is_empty(),
+                "The provider returned an empty answer"
+            );
+            self.record(Message::Assistant(text))?;
+        }
+        Ok(())
     }
 }

@@ -141,6 +141,13 @@ impl Journal {
         let mut data = serde_json::to_vec(record)?;
         data.push(b'\n');
         if self.file.is_none() {
+            if let Record::Message(Message::User(text)) = record {
+                self.header.title = text
+                    .chars()
+                    .take(100)
+                    .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+                    .collect();
+            }
             let mut file = new_file(&self.path)?;
             file.try_lock()?;
             serde_json::to_writer(&file, &self.header)?;
@@ -159,10 +166,8 @@ impl Journal {
     }
 }
 
-// A subagent has an in-memory history. Only its result enters the parent journal.
-#[derive(Default)]
 pub struct History {
-    journal: Option<Journal>,
+    journal: Journal,
     messages: Vec<Arc<Message>>,
     summary: String,
     through: usize,
@@ -171,17 +176,27 @@ pub struct History {
 
 impl History {
     pub fn new(root: &Path, id: Uuid, cwd: PathBuf) -> Self {
+        Self::with_header(
+            path(root, id),
+            Header {
+                id,
+                cwd,
+                title: String::new(),
+            },
+        )
+    }
+
+    fn with_header(path: PathBuf, header: Header) -> Self {
         Self {
-            journal: Some(Journal {
-                path: path(root, id),
-                header: Header {
-                    id,
-                    cwd,
-                    title: String::new(),
-                },
+            journal: Journal {
+                path,
+                header,
                 file: None,
-            }),
-            ..Self::default()
+            },
+            messages: Vec::new(),
+            summary: String::new(),
+            through: 0,
+            active_bytes: 0,
         }
     }
 
@@ -202,7 +217,7 @@ impl History {
             "Directory is unavailable: {}",
             header.cwd.display()
         );
-        let mut history = Self::default();
+        let mut history = Self::with_header(path, header);
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -229,11 +244,7 @@ impl History {
             }
         }
         file.set_modified(SystemTime::now())?;
-        history.journal = Some(Journal {
-            path,
-            header,
-            file: Some(file),
-        });
+        history.journal.file = Some(file);
         history.recount();
         Ok(history)
     }
@@ -256,18 +267,7 @@ impl History {
 
     pub fn append(&mut self, message: Message) -> Result<Arc<Message>> {
         let record = Record::Message(message);
-        if let Some(journal) = &mut self.journal {
-            if journal.file.is_none()
-                && let Record::Message(Message::User(text)) = &record
-            {
-                journal.header.title = text
-                    .chars()
-                    .take(100)
-                    .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
-                    .collect();
-            }
-            journal.write(&record)?;
-        }
+        self.journal.write(&record)?;
         let Record::Message(message) = record else {
             unreachable!()
         };
@@ -307,12 +307,10 @@ impl History {
 
     pub fn finish_summary(&mut self, through: usize, text: String) -> Result<()> {
         ensure!(!text.trim().is_empty(), "The summary was empty");
-        if let Some(journal) = &mut self.journal {
-            journal.write(&Record::Summary {
-                through,
-                text: text.clone(),
-            })?;
-        }
+        self.journal.write(&Record::Summary {
+            through,
+            text: text.clone(),
+        })?;
         self.summary = text;
         self.through = through;
         self.recount();

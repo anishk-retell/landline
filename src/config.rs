@@ -54,7 +54,6 @@ pub struct Config {
     pub max_output_tokens: u32,
     pub tool_output_bytes: usize,
     pub command_timeout_seconds: u64,
-    pub max_subagents: usize,
     pub expand_tools: bool,
     pub keep_computer_active_while_agent_running: bool,
 }
@@ -89,6 +88,8 @@ impl Config {
         let mut values: toml::Table = toml::from_str(DEFAULTS)?;
         let overrides: toml::Table = toml::from_str(&fs::read_to_string(&path)?)?;
         values.extend(overrides);
+        // Older releases wrote this retired setting into every generated config.
+        values.remove("max_subagents");
         let config: Self = values.try_into()?;
         ensure!(
             config.compact_after_bytes > 0,
@@ -106,7 +107,6 @@ impl Config {
             config.command_timeout_seconds > 0,
             "command_timeout_seconds must be positive"
         );
-        ensure!(config.max_subagents > 0, "max_subagents must be positive");
         Ok(config)
     }
 }

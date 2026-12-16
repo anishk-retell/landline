@@ -89,8 +89,8 @@ impl ProviderId {
     }
 }
 
-// A turn, all its workers and its summaries keep the same selection. This
-// contains only the credential needed by this provider and is never serialized.
+// Each turn and summary keeps its own selection. It contains only the
+// credential needed by this provider and is never serialized.
 #[derive(Clone)]
 pub struct Selection {
     pub provider: ProviderId,
