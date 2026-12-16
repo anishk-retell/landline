@@ -5,10 +5,12 @@ provider = "openai"
 # Use "api-key" or "subscription" to set the initial connection method.
 auth = "auto"
 
-# Responses API model. Leave empty to use the CLI default on subscriptions.
+# Fallback models for new sessions without a remembered choice, and for resumes.
+# --model overrides both. Leave empty to use the CLI default on subscriptions.
+# OpenAI Responses API model.
 openai_model = "gpt-5.4"
 
-# Messages API model. Leave empty to use the CLI default on subscriptions.
+# Claude Messages API model.
 claude_model = "claude-sonnet-5-5"
 
 # OpenAI reasoning effort. "default" leaves the choice to the provider.

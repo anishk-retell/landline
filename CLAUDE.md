@@ -10,7 +10,8 @@ Landline is a Rust terminal agent. The executable is `ll`. Read `README.md` for 
 | Terminal | `src/ui/` | Handle keys, drafts, overlays, terminal handoff for sign-in, and rendering. Send user actions to the controller. |
 | Session orchestration | `src/controller.rs` | Start and interrupt turns, run explicit skills, track partial replies, coordinate compaction, and apply model selections. |
 | Agent | `src/agent.rs` | Run a turn, emit events, record messages, and manage the background summary task. |
-| Persistence | `src/session.rs` | Own the JSONL journal, history snapshots, summary boundaries, resumption, locking, and cleanup. |
+| Session persistence | `src/session.rs` | Own the JSONL journal, history snapshots, summary boundaries, resumption, locking, and cleanup. |
+| Cross-session state | `src/state.rs` | Own `~/.landline/state.sqlite3` and its single `kv` table with a unique text primary key and a text value. Store only `last_model_used_<provider>` for now. |
 | Instructions and prompts | `src/context.rs`, `src/prompts.rs` | Use `context.rs` for instruction and skill discovery. Keep model-facing prompts in `prompts.rs`, except for tool descriptions. |
 
 Keep Ratatui and Crossterm out of session and provider logic. Render the controller's partial reply directly. UI notices stay local. Only the agent and session layer decide what enters the journal or future model context.
@@ -19,7 +20,8 @@ Keep Ratatui and Crossterm out of session and provider logic. Render the control
 
 - `src/config.rs` and `src/defaults.toml` define saved preferences. Give each setting a commented default. Existing partial config files must keep working.
 - `src/providers/auth.rs` owns connected accounts, credential checks and sign-in preferences. `/provider` connects accounts. It leaves the active provider, model and reasoning effort unchanged.
-- `src/providers/models.rs` owns per-run model choices and validation. `/model` lists all providers together. Apply a selection through the controller after confirmation. Running turns and summaries retain their original selection.
+- `src/providers/models.rs` owns model choices and validation. For new sessions, prefer `--model`, then the provider’s remembered model, then its config default. The controller saves only the model ID when a selection is confirmed or a user turn begins. Keep credentials, roles and reasoning effort out of SQLite.
+- `/model` lists all providers together. Apply a selection through the controller after confirmation. Running turns and summaries retain their original selection.
 - Accept new API keys only through the masked field. Keep these keys out of prompts, transcripts, config, logs and child-process environments. Let the provider CLI manage subscription credentials.
 - To add a provider, create `src/providers/<name>/`, add its `ProviderId` and backend mapping in `src/providers/mod.rs`, and supply its config defaults. Implement the model catalog and effort rules in `mod.rs`, authentication in `auth.rs`, API encoding and decoding in `api.rs`, and CLI flags and events in `subscription.rs`.
 - Shared provider modules own HTTP streaming, the tool loop, subprocess lifetime and the local MCP bridge. Keep provider-specific wire formats inside the provider directory. Replay data belongs only to the current request loop.

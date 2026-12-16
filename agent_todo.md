@@ -49,3 +49,4 @@
     - Whenever you send a message, it triggers an agent turn for all agents in the chat. The prompt for GC should tell agents to use the decline to respond tool unless the message addresses them directly. 
     - All messages and tool calls should be saved to the session history. However, for any given agent, they should only see their own tool calls (but all messages by the human user and all agents). 
     - An agent message should also trigger a turn for all other agents. Once again, if the message doesn't directly apply to them, they should decline to respond. 
+    - part of the prompt: "an agent may delegate something to another agent in the chat if it makes sense to do so". 

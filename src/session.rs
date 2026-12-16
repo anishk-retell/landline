@@ -281,6 +281,10 @@ impl History {
         Ok(history)
     }
 
+    pub fn is_new(&self) -> bool {
+        self.journal.file.is_none()
+    }
+
     pub fn all(&self) -> &[Arc<Message>] {
         &self.messages
     }

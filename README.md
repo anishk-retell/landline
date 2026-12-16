@@ -79,10 +79,22 @@ to choose between them. Esc goes back without applying the selection.
 For example, `/provider claude subscription` connects Claude while keeping
 your current model. Use `/model claude-sonnet-5-5 high` to switch to Claude
 or `/model gpt-5.4 medium` to switch back to OpenAI. The next request shares
-the active conversation context with the chosen provider. Model choices apply
-to this run. For persistent defaults, edit `~/.landline/config.toml`, including
-`openai_reasoning_effort` and `claude_reasoning_effort`. The value `default`
-lets the provider choose effort.
+the active conversation context with the chosen provider.
+
+### Remembered models
+
+New sessions use the last model for the provider selected by `--provider`
+or `config.toml`. An explicit `--model` takes precedence. If there's no usable
+saved choice, Landline uses `openai_model` or `claude_model` from the config.
+Resumed sessions keep the existing launch behavior and use the config or
+`--model`. Choosing **New** in the resume picker uses the remembered model.
+
+Confirming a model with `/model` or sending a message saves that provider's
+model in `~/.landline/state.sqlite3`. Connecting an account with `/provider`
+leaves the choice unchanged. The database contains only model IDs, one per
+provider. Set `openai_reasoning_effort` and `claude_reasoning_effort` in
+`config.toml` for persistent effort preferences. If the remembered model
+doesn't support the configured effort, Landline uses `default`.
 
 ### Roles
 

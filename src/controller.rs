@@ -15,6 +15,7 @@ use crate::{
     providers::{Accounts, Auth, Effort, Models, ProviderId, Selection, VerifiedKey},
     roles::{self, Catalog, Profile, Role},
     session::{AssistantMessage, History, Message},
+    state::State,
     tools,
 };
 
@@ -43,6 +44,8 @@ pub struct Controller {
     agent: Agent,
     accounts: Accounts,
     models: Models,
+    state: Option<State>,
+    state_warning: Option<String>,
     events: UnboundedReceiver<Event>,
     job: Option<JoinHandle<Result<()>>>,
     compaction: Option<CompactionMode>,
@@ -52,12 +55,33 @@ pub struct Controller {
 impl Controller {
     pub fn new(env: Environment, history: History, args: &Args) -> Result<Self> {
         let mut accounts = Accounts::new(&env.config);
-        let (models, selection) = Models::new(&env.config, args, &mut accounts)?;
+        // Check the actual session, since the resume picker can also start a new one.
+        let loaded = State::open(&env.root).and_then(|state| {
+            let models = if history.is_new() {
+                state.last_models()?
+            } else {
+                Default::default()
+            };
+            Ok((state, models))
+        });
+        let (state, last_models, state_warning) = match loaded {
+            Ok((state, models)) => (Some(state), models, None),
+            Err(error) => (
+                None,
+                Default::default(),
+                Some(format!(
+                    "Model preferences unavailable for this run. {error:#}"
+                )),
+            ),
+        };
+        let (models, selection) = Models::new(&env.config, args, &mut accounts, last_models)?;
         let (sender, events) = mpsc::unbounded_channel();
         Ok(Self {
             agent: Agent::new(env, selection, history, sender),
             accounts,
             models,
+            state,
+            state_warning,
             events,
             job: None,
             compaction: None,
@@ -104,6 +128,16 @@ impl Controller {
     fn apply_selection(&mut self, selection: Selection) {
         self.models.remember(&mut self.accounts, &selection);
         self.agent.selection = selection;
+        self.remember_model();
+    }
+
+    fn remember_model(&mut self) {
+        let selection = self.selection();
+        if let Some(state) = &self.state
+            && let Err(error) = state.remember_model(selection.provider, &selection.model)
+        {
+            self.state_warning = Some(format!("Could not save the last model. {error:#}"));
+        }
     }
 
     pub fn select_model(
@@ -178,6 +212,9 @@ impl Controller {
         let skills = self.env().instructions.invocations(input)?;
         self.agent.refresh_role()?;
         self.agent.record(Message::User(input.to_owned()))?;
+        // Includes models chosen by --model or config. A later completion of
+        // this turn must not overwrite a more recent selection.
+        self.remember_model();
         self.partial = self.agent.assistant_message(String::new());
         let agent = self.agent.clone();
         self.job = Some(tokio::spawn(async move {
@@ -264,6 +301,9 @@ impl Controller {
 
     pub async fn updates(&mut self) -> Vec<Update> {
         let mut updates = Vec::new();
+        if let Some(warning) = self.state_warning.take() {
+            updates.push(Update::Notice(warning));
+        }
         self.drain(&mut updates);
         if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             self.finish(&mut updates).await;

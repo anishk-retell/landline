@@ -7,6 +7,7 @@ mod prompts;
 mod providers;
 mod roles;
 mod session;
+mod state;
 mod tools;
 mod ui;
 

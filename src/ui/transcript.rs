@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ratatui::{prelude::*, widgets::Paragraph};
+use ratatui::prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -69,7 +69,10 @@ impl Transcript {
         self.scroll = self.scroll.min(self.lines.len().saturating_sub(self.page));
         let end = self.lines.len() - self.scroll;
         let start = end.saturating_sub(self.page);
-        frame.render_widget(Paragraph::new(self.lines[start..end].to_vec()), area);
+        // Rendering each line directly fills the row with its background.
+        for (row, line) in area.rows().zip(&self.lines[start..end]) {
+            frame.render_widget(line, row);
+        }
         self.lines.truncate(fixed);
     }
 }
@@ -154,7 +157,10 @@ fn assistant(lines: &mut Vec<Line<'static>>, message: &AssistantMessage, width: 
         };
         for part in wrap(raw, width) {
             let line = if fenced {
-                Line::from(vec!["│ ".fg(EDGE), part.fg(Color::Rgb(177, 214, 255))]).bg(PANEL)
+                Line::from(vec![
+                    "│ ".fg(EDGE).bg(PANEL),
+                    part.fg(Color::Rgb(177, 214, 255)).bg(PANEL),
+                ])
             } else if heading {
                 Line::from(format!("  {part}")).fg(ACCENT).bold()
             } else {

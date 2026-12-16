@@ -48,6 +48,23 @@ impl Settings {
         }
     }
 
+    fn restore_model(&mut self, provider: ProviderId, model: String, require_id: bool) {
+        // An empty model requests the subscription CLI's default. Stale or
+        // incompatible saved choices must not prevent a new session starting.
+        let usable = if model.is_empty() {
+            !require_id
+        } else {
+            provider.validate_model_id(&model).is_ok()
+        };
+        if !usable {
+            return;
+        }
+        if !provider.backend().efforts(&model).contains(&self.effort) {
+            self.effort = Effort::Default;
+        }
+        self.model = model;
+    }
+
     fn validate(&self, provider: ProviderId) -> Result<()> {
         if !self.model.is_empty() {
             provider.validate_model_id(&self.model)?;
@@ -132,12 +149,17 @@ impl Selection {
     }
 }
 
-// The last model and effort for each provider are scoped to this run. The
-// on-disk defaults are read only during initialization.
+// New sessions start with the last model for each provider. Reasoning effort
+// still comes from config and can be changed independently for this run.
 pub struct Models(HashMap<ProviderId, Settings>);
 
 impl Models {
-    pub fn new(config: &Config, args: &Args, accounts: &mut Accounts) -> Result<(Self, Selection)> {
+    pub fn new(
+        config: &Config,
+        args: &Args,
+        accounts: &mut Accounts,
+        mut last_models: HashMap<ProviderId, String>,
+    ) -> Result<(Self, Selection)> {
         let provider = args.provider.unwrap_or(config.provider);
         let auth = accounts.initial_auth(provider, args.auth.unwrap_or(config.auth));
         let mut defaults = HashMap::new();
@@ -147,6 +169,8 @@ impl Models {
                 && let Some(model) = &args.model
             {
                 settings.model = model.trim().to_owned();
+            } else if let Some(model) = last_models.remove(&id) {
+                settings.restore_model(id, model, id == provider && auth == Auth::ApiKey);
             }
             settings.validate(id)?;
             defaults.insert(id, settings);
