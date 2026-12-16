@@ -53,6 +53,14 @@ impl Api for Claude {
                     "user",
                     json!({"type":"text","text":prompts::INTERRUPTED}),
                 ),
+                Message::Background {
+                    task,
+                    output,
+                    status,
+                } => {
+                    let text = prompts::background(task, output, *status);
+                    push(&mut messages, "user", json!({"type":"text","text":text}));
+                }
                 Message::Tool {
                     call,
                     output,

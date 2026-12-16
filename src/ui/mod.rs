@@ -205,9 +205,12 @@ impl App {
         match key.code {
             Char('c') | Esc if self.controller.active() && (ctrl || key.code == Esc) => {
                 let group_turn = self.controller.group().is_some() && self.controller.running();
+                let background = self.controller.background_count();
                 self.controller.interrupt();
                 if group_turn {
                     self.status = "Stopped the group and cleared pending turns".into();
+                } else if background > 0 {
+                    self.status = "Stopped background work".into();
                 } else if !self.controller.active() {
                     self.status = "Summary cancelled".into();
                 }

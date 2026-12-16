@@ -52,12 +52,40 @@ Landline's tools over a private local MCP connection.
 | F2 | Search skills |
 | F3 · `@` in a group | View members or invite an agent · complete a mention |
 | `/` · Tab | Browse commands and skills · complete the highlighted item |
-| Esc · Ctrl+D | Interrupt a turn · quit |
+| Esc · Ctrl+D | Stop turns and background tools · quit |
 
 Tool calls appear between the messages that precede and follow them. For
 `shell_command`, the compact view shows up to two rows of the command. A
 `↵` marks a line break and `…` marks a shortened preview. Press Ctrl+T to see
 the original script, shell ID and output.
+
+### Background tools
+
+Tools wait for a result by default. An agent can pass `"async": true` to any
+executable tool to get a task ID immediately and keep working. For example,
+this call runs a build in an existing shell.
+
+```json
+{"shell_id": "example", "command": "cargo build", "async": true}
+```
+
+Each agent can run up to 64 background tools at once. An extra call returns
+an error immediately. Use separate shell IDs for concurrent commands.
+A task ID confirms the request was accepted. A matching result shows
+whether it succeeded. Press Ctrl+T for full arguments and output.
+
+A completed task starts a follow-up turn for its owner, including on failure.
+If the agent is busy, all results waiting when it becomes available arrive
+in one turn. In groups, the first result reserves a place alongside queued
+mentions. Other agents cannot see the output or receive mentions from it.
+The agent can call `decline_to_respond` alone to wait silently. This turn
+control always runs immediately.
+
+You can send a new message while only background work is running. In a solo
+chat, follow-ups use the model and role selected when the follow-up starts.
+Esc stops active turns and background jobs and clears pending follow-ups.
+It cannot undo side effects such as file writes. Quitting stops the jobs.
+Resuming restores the transcript without restarting jobs or replaying follow-ups.
 
 ### Group chats
 
@@ -100,8 +128,8 @@ recipient. If an agent is busy, it handles later requests in arrival order
 while other agents keep working. For a review that depends on a draft,
 ask Pip to mention Mochi when the draft is ready.
 
-Self-mentions, unknown names, email addresses and tool output do not request
-turns. Use a plain name or escape the at sign as `\@Pip` when referring to
+Self-mentions, unknown names, email addresses and handles in tool output
+do not request turns. Use a plain name or escape the at sign as `\@Pip` when referring to
 someone without inviting a reply.
 
 You can keep posting while agents work. F3 shows each agent's activity and
@@ -217,6 +245,6 @@ Landline removes inactive sessions and their workspaces after 90 days.
 The global workspace persists.
 
 Set `keep_computer_active_while_agent_running = true` to prevent idle system
-sleep during a turn or background summary. This uses `caffeinate` on macOS or
+sleep during a turn, background tool or summary. This uses `caffeinate` on macOS or
 `systemd-inhibit` on Linux and leaves display sleep unchanged.
 

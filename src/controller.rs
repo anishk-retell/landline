@@ -1,7 +1,9 @@
 // Session orchestration lives here. The terminal is a consumer of updates,
 // never the source of a partial response or a persisted message.
+mod background;
 mod group;
 
+use background::Background;
 pub use group::Group;
 
 use std::{sync::Arc, time::Instant};
@@ -14,7 +16,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    agent::{Agent, Environment, Event, GroupTurn},
+    agent::{Agent, Environment, Event, Trigger},
     config::Args,
     context::Invocation,
     group::ChatKind,
@@ -76,9 +78,10 @@ pub struct Controller {
     accounts: Accounts,
     models: Models,
     state: Option<State>,
-    state_warning: Option<String>,
+    warning: Option<String>,
     events: UnboundedReceiver<Event>,
     turns: Vec<RunningTurn>,
+    background: Background,
     next_stream: u64,
     compaction: Option<CompactionMode>,
 }
@@ -95,7 +98,7 @@ impl Controller {
             };
             Ok((state, models))
         });
-        let (state, last_models, state_warning) = match loaded {
+        let (state, last_models, warning) = match loaded {
             Ok((state, models)) => (Some(state), models, None),
             Err(error) => (
                 None,
@@ -118,9 +121,10 @@ impl Controller {
             accounts,
             models,
             state,
-            state_warning,
+            warning,
             events,
             turns: Vec::new(),
+            background: Background::default(),
             next_stream: 0,
             compaction: None,
         })
@@ -211,7 +215,7 @@ impl Controller {
         if let Some(state) = &self.state
             && let Err(error) = state.remember_model(selection.provider, &selection.model)
         {
-            self.state_warning = Some(format!("Could not save the last model. {error:#}"));
+            self.warning = Some(format!("Could not save the last model. {error:#}"));
         }
     }
 
@@ -278,7 +282,7 @@ impl Controller {
     }
 
     pub fn active(&self) -> bool {
-        self.running() || self.compaction.is_some()
+        self.running() || self.background_count() > 0 || self.compaction.is_some()
     }
 
     pub fn submit(&mut self, input: &str) -> Result<Submission> {
@@ -299,20 +303,21 @@ impl Controller {
         Ok(Submission::Accepted)
     }
 
-    fn start(&mut self, agent: Agent, skills: Vec<Invocation>, trigger: Option<Arc<Message>>) {
+    fn start(&mut self, agent: Agent, skills: Vec<Invocation>, trigger: Option<Trigger>) {
         self.remember_model(&agent.selection);
         let partial = agent.assistant_message(String::new());
-        let turn = trigger.map(|trigger| GroupTurn {
-            trigger,
-            providers: ProviderId::all()
+        let providers = if agent.participant.is_some() {
+            ProviderId::all()
                 .filter(|&id| self.accounts.available_auth(id, false).is_some())
-                .collect(),
-        });
+                .collect()
+        } else {
+            Vec::new()
+        };
         let job = tokio::spawn(async move {
             for invocation in skills {
                 tools::explicit(&agent, invocation).await?;
             }
-            agent.run(turn).await
+            agent.run(trigger, providers).await
         });
         self.turns.push(RunningTurn {
             job,
@@ -325,6 +330,19 @@ impl Controller {
     }
 
     fn start_ready(&mut self, updates: &mut Vec<Update>) {
+        if self.group.is_none() && self.turns.is_empty() {
+            let results = self.agent.take_background();
+            if !results.is_empty() {
+                match self.agent.refresh_role() {
+                    Ok(()) => self.start(
+                        self.agent.clone(),
+                        Vec::new(),
+                        Some(Trigger::Background(results)),
+                    ),
+                    Err(error) => updates.push(Update::Notice(format!("{error:#}"))),
+                }
+            }
+        }
         while let Some(group) = &mut self.group
             && let Some(next) = group.next(&self.accounts, &self.turns)
         {
@@ -360,19 +378,27 @@ impl Controller {
     }
 
     fn stop_turns(&mut self) {
-        if let Some(group) = &mut self.group {
-            group.cancel();
-        }
         for turn in &mut self.turns {
             turn.stopping = true;
             turn.job.abort();
         }
+        self.cancel_background();
+        for agent in self.agents() {
+            agent.take_background();
+        }
+        if let Some(group) = &mut self.group {
+            group.cancel();
+        }
     }
 
     pub fn interrupt(&mut self) {
-        if self.running() {
+        // A synchronous summary may be holding completed work even when no
+        // jobs are still running. Esc must clear those follow-ups too.
+        let stop_work = self.running() || self.background_count() > 0;
+        if stop_work || self.compaction == Some(CompactionMode::Sync) {
             self.stop_turns();
-        } else {
+        }
+        if !stop_work || self.compaction == Some(CompactionMode::Sync) {
             for agent in self.agents() {
                 agent.cancel_compaction();
             }
@@ -383,13 +409,23 @@ impl Controller {
     fn drain(&mut self, updates: &mut Vec<Update>) {
         while let Ok(event) = self.events.try_recv() {
             match event {
+                Event::Launch { task, work } => {
+                    if RunningTurn::find_mut(&mut self.turns, &task.participant)
+                        .is_some_and(|turn| !turn.stopping)
+                    {
+                        self.background.start(task, work);
+                    } else {
+                        self.record_cancellation(task);
+                    }
+                }
                 Event::AddParticipant {
+                    task_id,
                     inviter,
                     invitation,
                     response,
                 } => {
                     if !response.is_closed() {
-                        let _ = response.send(self.invite(&inviter, invitation));
+                        let _ = response.send(self.invite(&inviter, invitation, task_id));
                     }
                 }
                 Event::Delta { participant, text } => {
@@ -471,13 +507,15 @@ impl Controller {
 
     pub async fn updates(&mut self) -> Vec<Update> {
         let mut updates = Vec::new();
-        if let Some(warning) = self.state_warning.take() {
+        if let Some(warning) = self.warning.take() {
             updates.push(Update::Notice(warning));
         }
         self.drain(&mut updates);
         while let Some(index) = self.turns.iter().position(|turn| turn.job.is_finished()) {
             self.finish(index, &mut updates).await;
         }
+        self.collect_background(&mut updates);
+        self.drain(&mut updates);
         if self.compaction != Some(CompactionMode::Sync) {
             self.start_ready(&mut updates);
         }
@@ -490,6 +528,7 @@ impl Controller {
 
     pub async fn close(&mut self) {
         self.stop_turns();
+        self.background.shutdown().await;
         while !self.turns.is_empty() {
             self.finish(0, &mut Vec::new()).await;
         }

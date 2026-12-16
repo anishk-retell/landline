@@ -8,7 +8,7 @@ use super::{group, theme::*};
 use crate::{
     controller::RunningTurn,
     group::Participant,
-    session::{AssistantMessage, Message},
+    session::{AssistantMessage, BackgroundStatus, Message},
     tools,
 };
 
@@ -135,15 +135,50 @@ fn render(
             }
             lines.push(Line::default());
         }
+        Message::Background {
+            task,
+            output,
+            status,
+        } => {
+            let (symbol, state, color) = match status {
+                BackgroundStatus::Completed => ("✓ ", "done", ACCENT),
+                BackgroundStatus::Failed => ("× ", "failed", CORAL),
+                BackgroundStatus::Cancelled => ("· ", "cancelled", GOLD),
+            };
+            let mut header = Line::from(symbol.fg(color));
+            if let Some(name) = &task.participant {
+                header.push_span(format!("@{name}  ").fg(group::color(roster, name)));
+            }
+            header.push_span(
+                format!("{}  {state}  #{}", task.tool, &task.id.to_string()[..8]).fg(color),
+            );
+            lines.push(header);
+            if expanded {
+                for line in wrap(&task.id.to_string(), width) {
+                    lines.push(Line::from(vec!["│ ".fg(EDGE), line.fg(IRIS)]));
+                }
+            }
+            tool_output(
+                lines,
+                output,
+                width,
+                expanded,
+                *status == BackgroundStatus::Failed,
+            );
+        }
         Message::Tool {
             participant,
             call,
+            task_id,
             output,
             failed,
         } => {
             let failed = *failed;
             let accent = if failed { CORAL } else { ACCENT };
-            let mut header = Line::from(if failed {
+            let started = task_id.is_some();
+            let mut header = Line::from(if started {
+                "↗ ".fg(GOLD)
+            } else if failed {
                 "× ".fg(accent)
             } else {
                 "✓ ".fg(accent)
@@ -152,6 +187,9 @@ fn render(
                 header.push_span(format!("@{name}  ").fg(group::color(roster, name)));
             }
             header.push_span(call.name.clone().fg(if failed { CORAL } else { TEXT }));
+            if let Some(id) = task_id {
+                header.push_span(format!("  #{}", &id.to_string()[..8]).fg(GOLD));
+            }
             let command = call.arguments["command"]
                 .as_str()
                 .filter(|_| call.name == tools::SHELL_COMMAND);
@@ -163,7 +201,7 @@ fn render(
                 }
             } else {
                 // Failures already have their own error row below the call.
-                let detail = tools::detail(call, (!failed).then_some(output.as_str()));
+                let detail = tools::detail(call, (!failed && !started).then_some(output.as_str()));
                 if let Some(first) = detail.lines().next() {
                     let space = width.saturating_sub(header.width());
                     header.push_span(format!("  {}", fit(first, space)).fg(MUTED));
@@ -184,19 +222,29 @@ fn render(
                     }
                 }
             }
-            if expanded || failed {
-                let mut output = wrap(output, width).into_iter();
-                let count = if expanded { usize::MAX } else { 3 };
-                for line in output.by_ref().take(count) {
-                    lines.push(Line::from(vec![
-                        "│ ".fg(EDGE),
-                        line.fg(if failed { CORAL } else { MUTED }),
-                    ]));
-                }
-                if output.next().is_some() {
-                    lines.push(Line::from("  …  Ctrl+T for details").fg(MUTED));
-                }
-            }
+            tool_output(lines, output, width, expanded, failed);
+        }
+    }
+}
+
+fn tool_output(
+    lines: &mut Vec<Line<'static>>,
+    output: &str,
+    width: usize,
+    expanded: bool,
+    failed: bool,
+) {
+    if expanded || failed {
+        let mut output = wrap(output, width).into_iter();
+        let count = if expanded { usize::MAX } else { 3 };
+        for line in output.by_ref().take(count) {
+            lines.push(Line::from(vec![
+                "│ ".fg(EDGE),
+                line.fg(if failed { CORAL } else { MUTED }),
+            ]));
+        }
+        if output.next().is_some() {
+            lines.push(Line::from("  …  Ctrl+T for details").fg(MUTED));
         }
     }
 }

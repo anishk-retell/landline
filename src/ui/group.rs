@@ -144,6 +144,8 @@ pub fn roster_line(frame: &mut Frame, area: Rect, group: &Group, turns: &[Runnin
             "●"
         } else if group.pending().any(|name| name == person.name) {
             "○"
+        } else if group.background_count(&person.name) > 0 {
+            "↗"
         } else {
             "·"
         };
@@ -311,6 +313,10 @@ fn member_row(
     }
     if queued > 0 {
         line.push_span(format!("   ○ {queued} queued").fg(GOLD));
+    }
+    let background = group.background_count(&person.name);
+    if background > 0 {
+        line.push_span(format!("   ↗ {background} in background").fg(GOLD));
     }
     let mut details = Vec::new();
     if let Some(role) = &person.role {

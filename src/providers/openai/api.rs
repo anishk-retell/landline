@@ -38,6 +38,14 @@ impl Api for OpenAI {
                 Message::Notice(_) => {
                     input.push(json!({"role":"user","content":prompts::INTERRUPTED}))
                 }
+                Message::Background {
+                    task,
+                    output,
+                    status,
+                } => {
+                    let text = prompts::background(task, output, *status);
+                    input.push(json!({"role":"user","content":text}));
+                }
                 Message::Tool {
                     call,
                     output,

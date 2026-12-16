@@ -124,6 +124,21 @@ fn group_title(reader: impl BufRead) -> Option<String> {
 }
 
 #[derive(Serialize, Deserialize, Debug)]
+pub struct BackgroundTask {
+    pub id: Uuid,
+    pub participant: Option<String>,
+    pub tool: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum BackgroundStatus {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Call {
     pub id: String,
     #[serde(deserialize_with = "read_tool_name")]
@@ -179,16 +194,28 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         participant: Option<String>,
         call: Call,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        task_id: Option<Uuid>,
         output: String,
         failed: bool,
+    },
+    Background {
+        task: BackgroundTask,
+        output: String,
+        status: BackgroundStatus,
     },
     Notice(String),
 }
 
 impl Message {
+    fn is_background_result(&self) -> bool {
+        matches!(self, Self::Background { status, .. } if *status != BackgroundStatus::Cancelled)
+    }
+
     fn visible_to(&self, viewer: Option<&str>) -> bool {
         match self {
             Self::Tool { participant, .. } => participant.as_deref() == viewer,
+            Self::Background { task, .. } => task.participant.as_deref() == viewer,
             Self::Notice(_) => viewer.is_none(),
             Self::User(_) | Self::Assistant(_) => true,
         }
@@ -198,6 +225,7 @@ impl Message {
         match self {
             Self::User(text) | Self::Notice(text) => text.len(),
             Self::Assistant(message) => message.text.len(),
+            Self::Background { task, output, .. } => task.detail.len() + output.len(),
             Self::Tool { call, output, .. } => output.len() + call.arguments.to_string().len(),
         }
     }
@@ -272,6 +300,9 @@ struct Window {
     summary: String,
     through: usize,
     active_bytes: usize,
+    // Journal results immediately, but keep them out of earlier turns and
+    // summaries until the controller starts their private follow-up.
+    pending_from: Option<usize>,
 }
 
 impl History {
@@ -412,6 +443,7 @@ impl History {
         let author = match message {
             Message::Assistant(answer) => &answer.participant,
             Message::Tool { participant, .. } => participant,
+            Message::Background { task, .. } => &task.participant,
             Message::User(_) | Message::Notice(_) => return Ok(()),
         };
         ensure!(self.windows.contains_key(author), "Unknown message author");
@@ -436,6 +468,19 @@ impl History {
         Ok(())
     }
 
+    pub fn take_background(&mut self, viewer: &Option<String>) -> Vec<Arc<Message>> {
+        let Some(start) = self.windows.get_mut(viewer).unwrap().pending_from.take() else {
+            return Vec::new();
+        };
+        self.messages[start..]
+            .iter()
+            .filter(|message| {
+                message.is_background_result() && message.visible_to(viewer.as_deref())
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn updated_context(&self, viewer: &Option<String>, through: usize) -> Option<Snapshot> {
         (self.windows[viewer].through != through).then(|| self.snapshot(viewer))
     }
@@ -452,7 +497,17 @@ impl History {
             summary: window.summary.clone(),
             messages: self.messages[window.through..end]
                 .iter()
-                .filter(|message| message.visible_to(viewer.as_deref()))
+                .enumerate()
+                .filter_map(|(offset, message)| {
+                    if message.is_background_result()
+                        && window
+                            .pending_from
+                            .is_some_and(|start| window.through + offset >= start)
+                    {
+                        return None;
+                    }
+                    message.visible_to(viewer.as_deref()).then_some(message)
+                })
                 .cloned()
                 .collect(),
         }
@@ -469,6 +524,9 @@ impl History {
         for (viewer, window) in &mut self.windows {
             if message.visible_to(viewer.as_deref()) {
                 window.active_bytes += size;
+                if message.is_background_result() {
+                    window.pending_from.get_or_insert(self.messages.len());
+                }
             }
         }
         let message = Arc::new(message);
@@ -486,7 +544,7 @@ impl History {
         if !force && window.active_bytes < threshold {
             return None;
         }
-        let mut end = self.messages.len();
+        let mut end = window.pending_from.unwrap_or(self.messages.len());
         if !force {
             // Retain at least the latest visible message, even if a different
             // participant made several tool calls after it.

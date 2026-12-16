@@ -4,8 +4,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use futures_util::future::BoxFuture;
 use tokio::{
-    sync::{mpsc::UnboundedSender, oneshot},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc::UnboundedSender, oneshot},
     task::JoinHandle,
 };
 use uuid::Uuid;
@@ -16,7 +17,7 @@ use crate::{
     group::{Invitation, Participant},
     prompts, providers,
     roles::{self, Profile, Role},
-    session::{AssistantMessage, History, Message, Snapshot},
+    session::{AssistantMessage, BackgroundTask, History, Message, Snapshot},
     tools::Shells,
 };
 
@@ -30,9 +31,12 @@ pub struct Environment {
     pub http: reqwest::Client,
 }
 
-pub struct GroupTurn {
-    pub trigger: Arc<Message>,
-    pub providers: Vec<providers::ProviderId>,
+const BACKGROUND_LIMIT: usize = 64;
+
+#[derive(Clone)]
+pub enum Trigger {
+    Mention(Arc<Message>),
+    Background(Vec<Arc<Message>>),
 }
 
 pub enum Event {
@@ -40,7 +44,12 @@ pub enum Event {
         message: Arc<Message>,
         roster_len: usize,
     },
+    Launch {
+        task: BackgroundTask,
+        work: BoxFuture<'static, Result<String>>,
+    },
     AddParticipant {
+        task_id: Option<Uuid>,
         inviter: String,
         invitation: Invitation,
         response: oneshot::Sender<Result<Participant>>,
@@ -90,7 +99,9 @@ pub struct Agent {
     pub selection: providers::Selection,
     pub shells: Arc<Shells>,
     pub participant: Option<String>,
-    trigger: Option<Arc<Message>>,
+    trigger: Option<Trigger>,
+    background_slots: Arc<Semaphore>,
+    task_id: Option<Uuid>,
     role: Option<Arc<Role>>,
     history: Arc<Mutex<History>>,
     events: UnboundedSender<Event>,
@@ -122,6 +133,8 @@ impl Agent {
             shells: Arc::default(),
             participant: None,
             trigger: None,
+            background_slots: Arc::new(Semaphore::new(BACKGROUND_LIMIT)),
+            task_id: None,
             role,
             summary: Arc::default(),
             events,
@@ -136,6 +149,8 @@ impl Agent {
             selection,
             participant: Some(name.to_owned()),
             trigger: None,
+            background_slots: Arc::new(Semaphore::new(BACKGROUND_LIMIT)),
+            task_id: None,
             shells: Arc::default(),
             summary: Arc::default(),
             role: None,
@@ -155,6 +170,7 @@ impl Agent {
             .context("Only available in group chats")?;
         let (response, result) = oneshot::channel();
         self.emit(Event::AddParticipant {
+            task_id: self.task_id,
             inviter,
             invitation,
             response,
@@ -227,7 +243,42 @@ impl Agent {
         let _ = self.events.send(event);
     }
 
+    pub fn background_count(&self) -> usize {
+        BACKGROUND_LIMIT - self.background_slots.available_permits()
+    }
+
+    pub fn reserve_background(&self) -> Result<OwnedSemaphorePermit> {
+        self.background_slots
+            .clone()
+            .try_acquire_owned()
+            .with_context(|| {
+                format!("Limit of {BACKGROUND_LIMIT} background tools reached. Wait for a result.")
+            })
+    }
+
+    pub fn background_worker(&self, id: Uuid) -> Self {
+        Self {
+            task_id: Some(id),
+            trigger: None,
+            ..self.clone()
+        }
+    }
+
+    pub fn launch(&self, task: BackgroundTask, work: BoxFuture<'static, Result<String>>) {
+        self.emit(Event::Launch { task, work });
+    }
+
+    pub fn take_background(&self) -> Vec<Arc<Message>> {
+        self.history
+            .lock()
+            .unwrap()
+            .take_background(&self.participant)
+    }
+
     pub fn activity(&self, text: &str) {
+        if self.task_id.is_some() {
+            return;
+        }
         self.emit(Event::Activity {
             participant: self.participant.clone(),
             text: text.to_owned(),
@@ -258,7 +309,7 @@ impl Agent {
         Ok(())
     }
 
-    fn append(&self, message: Message) -> Result<Arc<Message>> {
+    pub(crate) fn append(&self, message: Message) -> Result<Arc<Message>> {
         // Concurrent turns and human posts share this one commit point.
         // Publish under the same lock so the TUI sees journal order.
         let mut history = self.history.lock().unwrap();
@@ -352,11 +403,15 @@ impl Agent {
         Some(context)
     }
 
-    pub async fn run(mut self, turn: Option<GroupTurn>) -> Result<()> {
+    pub async fn run(
+        mut self,
+        trigger: Option<Trigger>,
+        providers: Vec<providers::ProviderId>,
+    ) -> Result<()> {
         let mut system =
             prompts::system(&self.env.cwd, &self.env.instructions, self.role.as_deref());
         self.activity("Thinking");
-        if self.participant.is_some() {
+        if trigger.is_some() {
             self.compact(false);
         }
         let mut context = {
@@ -366,11 +421,13 @@ impl Agent {
             }
             history.snapshot(&self.participant)
         };
-        if let Some(turn) = turn {
+        if self.participant.is_some() {
             let roles = roles::discover(&self.env.root).unwrap_or_default();
-            prompts::invitation_options(&mut system, &turn.providers, &roles.profiles);
-            prompts::focus(&mut context, &turn.trigger);
-            self.trigger = Some(turn.trigger);
+            prompts::invitation_options(&mut system, &providers, &roles.profiles);
+        }
+        if let Some(trigger) = trigger {
+            prompts::focus(&mut context, &trigger);
+            self.trigger = Some(trigger);
         }
         let turn =
             providers::ask(&self.env, &self.selection, &system, &context, Some(&self)).await?;

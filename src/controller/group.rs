@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::{Controller, RunningTurn};
 use crate::{
-    agent::Agent,
+    agent::{Agent, Trigger},
     context::Invocation,
     group::{Invitation, Participant, invitation_name, recipients},
     providers::{Accounts, Auth, Effort, Models, Selection},
@@ -17,17 +17,17 @@ use crate::{
 
 struct Request {
     index: usize,
-    trigger: Arc<Message>,
+    mention: Option<Arc<Message>>,
 }
 
 pub(super) struct Ready {
     pub agent: Agent,
-    pub trigger: Arc<Message>,
+    pub trigger: Trigger,
     pub skills: Vec<Invocation>,
 }
 
-// Roster order is stable for the life of the chat. Only new, committed
-// messages enter the queue. Replaying a journal never schedules a turn.
+// Roster order is stable for the life of the chat. Live mentions and job
+// completions enter the queue. Replaying a journal never schedules a turn.
 pub struct Group {
     roster: Vec<Participant>,
     agents: HashMap<String, Agent>,
@@ -37,11 +37,20 @@ pub struct Group {
 impl Controller {
     // Serialize invitations with the human picker and other running turns.
     // An agent's choice leaves the human's model and account preferences alone.
-    pub(super) fn invite(&mut self, inviter: &str, invitation: Invitation) -> Result<Participant> {
+    pub(super) fn invite(
+        &mut self,
+        inviter: &str,
+        invitation: Invitation,
+        task_id: Option<uuid::Uuid>,
+    ) -> Result<Participant> {
         ensure!(
-            self.turns
-                .iter()
-                .any(|turn| turn.is_for(inviter) && !turn.stopping),
+            match task_id {
+                Some(id) => self.background.owns(id, inviter),
+                None => self
+                    .turns
+                    .iter()
+                    .any(|turn| turn.is_for(inviter) && !turn.stopping),
+            },
             "The inviting turn has stopped"
         );
         let group = self
@@ -98,6 +107,10 @@ impl Group {
 
     pub fn roster(&self) -> &[Participant] {
         &self.roster
+    }
+
+    pub fn background_count(&self, name: &str) -> usize {
+        self.agents[name].background_count()
     }
 
     pub fn pending(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -157,7 +170,27 @@ impl Group {
         for index in recipients(&self.roster[..roster_len], text, sender) {
             self.queue.push_back(Request {
                 index,
-                trigger: message.clone(),
+                mention: Some(message.clone()),
+            });
+        }
+    }
+
+    // Reserve one FIFO position at the first result. Later completions join
+    // the same batch until the participant is free to take it.
+    pub(super) fn background_ready(&mut self, name: &str) {
+        let index = self
+            .roster
+            .iter()
+            .position(|person| person.name == name)
+            .unwrap();
+        if !self
+            .queue
+            .iter()
+            .any(|request| request.index == index && request.mention.is_none())
+        {
+            self.queue.push_back(Request {
+                index,
+                mention: None,
             });
         }
     }
@@ -178,7 +211,7 @@ impl Group {
         let person = &self.roster[request.index];
         let agent = self.agents.get_mut(&person.name).unwrap();
         Some(
-            prepare(agent, person, accounts, request.trigger)
+            prepare(agent, person, accounts, request.mention)
                 .with_context(|| format!("Could not start @{}", person.name)),
         )
     }
@@ -192,8 +225,12 @@ fn prepare(
     agent: &mut Agent,
     person: &Participant,
     accounts: &Accounts,
-    trigger: Arc<Message>,
+    mention: Option<Arc<Message>>,
 ) -> Result<Ready> {
+    let trigger = match mention {
+        Some(message) => Trigger::Mention(message),
+        None => Trigger::Background(agent.take_background()),
+    };
     ensure!(
         accounts.connected(person.provider, person.auth),
         "Connect {} ({}) with /provider, then mention @{} again",
@@ -204,9 +241,12 @@ fn prepare(
     agent.load_role(person.role.as_ref().map(Profile::id))?;
     // Only human messages can invoke a skill directly. Each recipient loads
     // it into its own tool history.
-    let skills = match trigger.as_ref() {
-        Message::User(text) => agent.env.instructions.invocations(text)?,
-        _ => Vec::new(),
+    let skills = if let Trigger::Mention(message) = &trigger
+        && let Message::User(text) = message.as_ref()
+    {
+        agent.env.instructions.invocations(text)?
+    } else {
+        Vec::new()
     };
     Ok(Ready {
         agent: agent.clone(),

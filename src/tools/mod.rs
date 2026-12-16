@@ -6,11 +6,13 @@ use std::{
 use anyhow::{Context, Result, bail};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tokio::sync::OwnedSemaphorePermit;
+use uuid::Uuid;
 
 use crate::{
     agent::{Agent, Turn},
     context::Invocation,
-    session::{Call, Message},
+    session::{BackgroundTask, Call, Message},
 };
 
 #[path = "add_participant/lib.rs"]
@@ -60,10 +62,17 @@ impl Tool {
     fn new(
         name: &'static str,
         description: &'static str,
-        properties: Value,
+        mut properties: Value,
         required: &[&str],
         action: Action,
     ) -> Self {
+        if matches!(action, Action::Run(_)) {
+            properties["async"] = json!({
+                "type": "boolean",
+                "default": false,
+                "description": "Run in the background. Returns a task ID now and delivers success or failure in a new turn."
+            });
+        }
         let schema = json!({
             "type": "object", "properties": properties, "required": required,
             "additionalProperties": false,
@@ -148,7 +157,19 @@ async fn dispatch(agent: &Agent, request: Request<'_>) -> Result<String> {
             let Action::Run(run) = tool.action else {
                 bail!("Turn control cannot run as an ordinary tool");
             };
-            run(agent, &call.arguments, source).await
+            // Keep scheduling metadata out of strict handler inputs (e.g.
+            // invitations), while preserving the provider's original arguments.
+            if let Some(args) = call
+                .arguments
+                .as_object()
+                .filter(|args| args.contains_key("async"))
+            {
+                let mut args = args.clone();
+                args.remove("async");
+                run(agent, &Value::Object(args), source).await
+            } else {
+                run(agent, &call.arguments, source).await
+            }
         }
     }
 }
@@ -175,7 +196,18 @@ async fn run_one(agent: &Agent, call: Call, source: Source) -> Result<Arc<Messag
     } else {
         agent.activity(&format!("{} · {detail}", call.name));
     }
-    let (output, failed) = match dispatch(agent, Request::Tool(&call, source)).await {
+    let result = match call.arguments.get("async") {
+        None | Some(Value::Bool(false)) => dispatch(agent, Request::Tool(&call, source)).await,
+        Some(Value::Bool(true)) if lookup(agent, &call.name).is_none() => {
+            Err(anyhow::anyhow!("Unknown tool: {}", call.name))
+        }
+        Some(Value::Bool(true)) => match agent.reserve_background() {
+            Ok(slot) => return launch(agent, call, detail, slot),
+            Err(error) => Err(error),
+        },
+        _ => Err(anyhow::anyhow!("async must be a boolean")),
+    };
+    let (output, failed) = match result {
         Ok(output) => (output, false),
         Err(error) if matches!(source, Source::User) => return Err(error),
         Err(error) => (format!("{error:#}"), true),
@@ -183,9 +215,46 @@ async fn run_one(agent: &Agent, call: Call, source: Source) -> Result<Arc<Messag
     agent.record(Message::Tool {
         participant: agent.participant.clone(),
         call,
+        task_id: None,
         output,
         failed,
     })
+}
+
+fn launch(
+    agent: &Agent,
+    call: Call,
+    detail: String,
+    slot: OwnedSemaphorePermit,
+) -> Result<Arc<Message>> {
+    let task = BackgroundTask {
+        id: Uuid::new_v4(),
+        participant: agent.participant.clone(),
+        tool: call.name.clone(),
+        detail,
+    };
+    // Commit before dispatch. This acknowledgement is the only result for
+    // the provider's call ID, even when the tool completes immediately.
+    let ack = agent.record(Message::Tool {
+        participant: task.participant.clone(),
+        call,
+        task_id: Some(task.id),
+        output: format!("Started background task {}", task.id),
+        failed: false,
+    })?;
+    let worker = agent.background_worker(task.id);
+    let request = ack.clone();
+    agent.launch(
+        task,
+        Box::pin(async move {
+            let _slot = slot;
+            let Message::Tool { call, .. } = request.as_ref() else {
+                unreachable!()
+            };
+            dispatch(&worker, Request::Tool(call, Source::Model)).await
+        }),
+    );
+    Ok(ack)
 }
 
 pub async fn explicit(agent: &Agent, invocation: Invocation) -> Result<()> {

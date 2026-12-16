@@ -202,6 +202,10 @@ fn status(frame: &mut Frame, area: Rect, app: &App) {
     if queued > 0 {
         spans.push(format!("  {queued} queued").fg(GOLD));
     }
+    let background = app.controller.background_count();
+    if background > 0 {
+        spans.push(format!("  ↗ {background} in background · Esc stops").fg(GOLD));
+    }
     if app.awake.active() {
         spans.push("   ☼ Awake".fg(GOLD));
     }
@@ -422,7 +426,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("F2", "Find a skill and insert it"),
     ("$name / /name", "Invoke a skill with optional arguments"),
     ("/ · Tab", "Browse and complete commands or skills"),
-    ("Esc / Ctrl+D", "Interrupt or return to latest reply / quit"),
+    (
+        "Esc / Ctrl+D",
+        "Stop turns and background tools or return to latest reply / quit",
+    ),
     (
         concat!(env!("CARGO_BIN_NAME"), " --resume[-all]"),
         "Reopen a session here or across projects",
