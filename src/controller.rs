@@ -134,6 +134,10 @@ impl Controller {
         &self.agent.env
     }
 
+    pub fn rename_session(&self, name: &str) -> Result<()> {
+        self.agent.rename_session(name)
+    }
+
     pub fn group(&self) -> Option<&Group> {
         self.group.as_ref()
     }

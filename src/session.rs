@@ -10,6 +10,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use crate::{
@@ -19,11 +20,13 @@ use crate::{
 
 const RETENTION: Duration = Duration::from_secs(90 * 86400);
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Header {
     pub id: Uuid,
     pub cwd: PathBuf,
     pub title: String,
+    #[serde(default)]
+    custom_title: bool,
     #[serde(default)]
     pub kind: ChatKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,6 +91,7 @@ pub fn scan(root: &Path, list: bool) -> Result<Vec<Listing>> {
             // Inviting the first agent creates the journal before the chat
             // has a topic. Look only at the short opening sequence.
             if header.kind == ChatKind::Group
+                && !header.custom_title
                 && let Some(title) = group_title(reader)
             {
                 header.title = title;
@@ -314,6 +318,7 @@ impl History {
                 cwd,
                 kind,
                 title: String::new(),
+                custom_title: false,
                 role: None,
             },
         )
@@ -401,6 +406,32 @@ impl History {
         Ok(history)
     }
 
+    pub fn rename(&mut self, name: &str) -> Result<()> {
+        let journal = &mut self.journal;
+        let header = Header {
+            title: name.to_owned(),
+            custom_title: true,
+            ..journal.header.clone()
+        };
+        // The picker reads only the header for named sessions. Lock the replacement
+        // before publishing it and leave the original append cursor untouched.
+        let mut pending = NamedTempFile::new_in(journal.path.parent().unwrap())?;
+        pending.as_file().try_lock()?;
+        serde_json::to_writer(&mut pending, &header)?;
+        pending.write_all(b"\n")?;
+        let file = if journal.file.is_some() {
+            let mut original = BufReader::new(File::open(&journal.path)?);
+            original.skip_until(b'\n')?;
+            std::io::copy(&mut original, &mut pending)?;
+            pending.persist(&journal.path)?
+        } else {
+            pending.persist_noclobber(&journal.path)?
+        };
+        journal.file = Some(file);
+        journal.header = header;
+        Ok(())
+    }
+
     pub fn is_new(&self) -> bool {
         self.journal.file.is_none()
     }
@@ -458,8 +489,7 @@ impl History {
         if self.role() == role {
             return Ok(());
         }
-        // The first message creates the journal. Subsequent role changes are
-        // metadata and never count toward messages or summary boundaries.
+        // Role changes are metadata and never count toward summary boundaries.
         let role = role.map(str::to_owned);
         if self.journal.file.is_some() {
             self.journal.write(&Record::Role(role.clone()))?;

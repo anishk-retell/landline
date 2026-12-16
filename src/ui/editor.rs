@@ -164,7 +164,6 @@ impl Editor {
                 self.text.drain(start..self.cursor);
                 self.cursor = start;
             }
-            Char('j') if ctrl => self.insert("\n"),
             Char(ch) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.insert(&ch.to_string())
             }

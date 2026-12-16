@@ -45,7 +45,7 @@ Landline's tools over a private local MCP connection.
 
 | Control | Action |
 | --- | --- |
-| Enter · Ctrl+J | Send a message · insert a newline |
+| Enter · Shift+Enter | Send a message · insert a newline |
 | ↑ / ↓ · PgUp / PgDn | Recall messages · scroll the transcript |
 | Ctrl+T | Toggle full tool arguments and results |
 | F1 | Open help. Scroll with ↑ / ↓ or PgUp / PgDn and close with Esc. |
@@ -54,10 +54,15 @@ Landline's tools over a private local MCP connection.
 | `/` · Tab | Browse commands and skills · complete the highlighted item |
 | Esc · Ctrl+D | Stop turns and background tools · quit |
 
-Tool calls appear between the messages that precede and follow them. For
-`shell_command`, the compact view shows up to two rows of the command. A
-`↵` marks a line break and `…` marks a shortened preview. Press Ctrl+T to see
-the original script, shell ID and output.
+If your terminal sends Shift+Enter as plain Enter, use Alt+Enter for a newline.
+
+Each agent's response shows its latest four lines of tool activity, including
+background results. As calls arrive, older lines roll out of view. An `…` in
+the left margin marks hidden lines. Press Ctrl+T to see all calls in arrival
+order with their full arguments and output. Press it again to collapse them.
+
+In compact view, `shell_command` previews use up to two lines of the command.
+A `↵` marks a line break and a trailing `…` marks a shortened command.
 
 ### Background tools
 
@@ -136,9 +141,9 @@ You can keep posting while agents work. F3 shows each agent's activity and
 queued requests. Close any open menu, then press Esc to stop all active
 turns and clear pending requests.
 
-The transcript and saved history include everyone's completed messages and
-tool results in arrival order. In-progress replies stream separately below
-the transcript until they finish. Each agent receives the shared messages,
+The saved history includes everyone's completed messages and tool results
+in arrival order. In compact view, agents working at the same time each have
+their own four-line tool preview. Each agent receives the shared messages,
 its own tool history, and its own summary.
 Shell handles are separate. Participants share the project files and
 session workspace. Each role has its own `SOUL.md` and can use its role workspace.
@@ -161,6 +166,7 @@ Type `/` at the start of a message and keep typing to filter the menu. Use
 | `/model` | In a normal chat, choose a model, reasoning effort and optional role across providers. |
 | `/add_participant` | In a group chat, choose an agent's model, effort, optional role and name. |
 | `/role` | Browse roles, preview their instructions or create a role by name. |
+| `/rename <name>` | Set the session title shown in the resume picker. A name is required and can contain spaces. |
 | `/compact` or `/compact sync` | Summarize the conversation and wait before sending another message. You can still draft a message or press Esc to cancel. |
 | `/compact async` | Summarize in the background while you continue chatting. Messages added during compaction are kept. |
 | `/context` · `/skills` | List instruction files or browse installed skills. |
@@ -233,7 +239,8 @@ discovered `SKILL.md` files from `.agents/skills`, `.codex/skills`,
 commands run at invocation time. All skills load into the current
 conversation, even when their frontmatter specifies `context: fork`.
 
-The first message or group invitation starts a local transcript under `~/.landline/sessions/`.
+The first message, group invitation or `/rename` starts a local transcript under
+`~/.landline/sessions/`.
 Transcripts include tool arguments and output and can contain sensitive data.
 The `decline_to_respond` tool ends a turn silently. Landline keeps the user's
 message and any completed work, and omits the decline from the transcript

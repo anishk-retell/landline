@@ -10,10 +10,17 @@ mod view;
 
 pub use picker::{Choice, pick};
 
-use std::{sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use anyhow::Result;
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::{
+    event::{
+        DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent,
+        KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+        PushKeyboardEnhancementFlags,
+    },
+    execute,
+};
 use futures_util::StreamExt;
 use ratatui::{DefaultTerminal, layout::Rect};
 use tokio::time;
@@ -29,6 +36,23 @@ use editor::Editor;
 use selectors::Selector;
 use signin::Login;
 use transcript::Transcript;
+
+pub fn enable_input_modes() -> io::Result<()> {
+    // Ask supporting terminals to distinguish Shift+Enter from plain Enter.
+    execute!(
+        io::stdout(),
+        EnableBracketedPaste,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    )
+}
+
+pub fn disable_input_modes() -> io::Result<()> {
+    execute!(
+        io::stdout(),
+        PopKeyboardEnhancementFlags,
+        DisableBracketedPaste
+    )
+}
 
 enum Overlay {
     Help(usize),

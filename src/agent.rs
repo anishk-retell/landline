@@ -159,6 +159,10 @@ impl Agent {
         }
     }
 
+    pub fn rename_session(&self, name: &str) -> Result<()> {
+        self.history.lock().unwrap().rename(name)
+    }
+
     pub fn register(&self, person: &Participant) -> Result<()> {
         self.history.lock().unwrap().add_participant(person)
     }

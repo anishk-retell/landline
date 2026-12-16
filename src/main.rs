@@ -25,10 +25,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use config::{Args, Config, private_dir};
 use controller::Controller;
-use crossterm::{
-    event::{DisableBracketedPaste, EnableBracketedPaste, EventStream},
-    execute,
-};
+use crossterm::event::EventStream;
 use session::History;
 use uuid::Uuid;
 
@@ -36,7 +33,7 @@ struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        let _ = ui::disable_input_modes();
         ratatui::restore();
     }
 }
@@ -74,7 +71,7 @@ async fn start(args: Args) -> Result<()> {
 
     let mut terminal = ratatui::try_init()?;
     let _restore = Restore;
-    execute!(io::stdout(), EnableBracketedPaste)?;
+    ui::enable_input_modes()?;
     let mut events = EventStream::new();
     let mut id = Uuid::new_v4();
     let history = if args.resume || args.resume_all {

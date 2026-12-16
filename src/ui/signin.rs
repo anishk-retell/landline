@@ -3,10 +3,7 @@ use std::io;
 use anyhow::{Context, Result, bail, ensure};
 use crossterm::{
     cursor::{Hide, Show},
-    event::{
-        DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEventKind,
-        KeyModifiers,
-    },
+    event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -118,12 +115,8 @@ async fn interactive_login(
     provider: ProviderId,
 ) -> Result<()> {
     disable_raw_mode()?;
-    execute!(
-        io::stdout(),
-        DisableBracketedPaste,
-        Show,
-        LeaveAlternateScreen
-    )?;
+    super::disable_input_modes()?;
+    execute!(io::stdout(), Show, LeaveAlternateScreen)?;
     let result = async {
         let mut login = crate::process::spawn(&mut providers::login_command(config, provider))
             .context("Unable to launch sign-in")?;
@@ -138,12 +131,8 @@ async fn interactive_login(
     }
     .await;
     enable_raw_mode()?;
-    execute!(
-        io::stdout(),
-        EnterAlternateScreen,
-        Hide,
-        EnableBracketedPaste
-    )?;
+    execute!(io::stdout(), EnterAlternateScreen, Hide)?;
+    super::enable_input_modes()?;
     terminal.clear()?;
     result
 }

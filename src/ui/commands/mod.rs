@@ -5,6 +5,7 @@ mod help;
 mod model;
 mod provider;
 mod quit;
+mod rename;
 mod role;
 mod skills;
 
@@ -82,6 +83,7 @@ const COMMANDS: &[Command] = &[
     provider::COMMAND,
     model::COMMAND.only(ChatKind::Normal),
     role::COMMAND,
+    rename::COMMAND,
     compact::COMMAND,
     skills::COMMAND,
     context::COMMAND,

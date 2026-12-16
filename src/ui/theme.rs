@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 // for text, small markers and the current selection.
 pub const BASE: Color = Color::Rgb(25, 29, 38);
 pub const PANEL: Color = Color::Rgb(34, 40, 53);
-pub const USER: Color = Color::Rgb(45, 44, 65);
+pub const MESSAGE_BG: Color = Color::Rgb(45, 44, 65);
 pub const SELECTED: Color = Color::Rgb(47, 62, 78);
 pub const EDGE: Color = Color::Rgb(60, 69, 86);
 pub const FIELD_EDGE: Color = Color::Rgb(78, 104, 116);

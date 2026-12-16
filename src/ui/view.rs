@@ -355,7 +355,7 @@ fn footer(frame: &mut Frame, area: Rect, app: &App, busy: bool) {
             Some(action),
             (group && app.controller.running()).then_some(("Enter", "post")),
             group.then_some(("@", "mention")),
-            Some(("Ctrl+J", "newline")),
+            Some(("Shift+Enter", "newline")),
             Some((
                 "Ctrl+T",
                 if app.transcript.expanded {
@@ -414,7 +414,7 @@ fn palette(frame: &mut Frame, area: Rect, app: &App) -> Option<Line<'static>> {
 
 const SHORTCUTS: &[(&str, &str)] = &[
     ("Enter", "Send the message"),
-    ("Ctrl+J / Alt+Enter", "Insert a newline"),
+    ("Shift+Enter", "Insert a newline (also Alt+Enter)"),
     ("↑ / ↓", "Move between lines or recall a prompt"),
     ("Ctrl+A / E", "Move to the beginning or end"),
     (
@@ -422,7 +422,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
         "Delete before cursor, after cursor or word",
     ),
     ("PgUp / PgDn", "Scroll conversation"),
-    ("Ctrl+T", "Expand or collapse tool arguments and results"),
+    (
+        "Ctrl+T",
+        "Toggle between the last four tool rows and full tool history",
+    ),
     ("F2", "Find a skill and insert it"),
     ("$name / /name", "Invoke a skill with optional arguments"),
     ("/ · Tab", "Browse and complete commands or skills"),
