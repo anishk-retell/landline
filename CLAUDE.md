@@ -1,0 +1,42 @@
+# Working on Landline
+
+Landline is a Rust terminal agent. The executable is `ll`. Read `README.md` for user-facing behavior and `agent_todo.md` for the scope and roadmap. Only add `(FINISHED)` markers to completed items in the todo file.
+
+## Where changes belong
+
+| Area | Owner | Responsibility |
+| --- | --- | --- |
+| Startup | `src/main.rs` | Parse flags, open or resume a session, build the environment, and restore the terminal on exit. |
+| Terminal | `src/ui/` | Handle keys, drafts, overlays, terminal handoff for sign-in, and rendering. Send user actions to the controller. |
+| Session orchestration | `src/controller.rs` | Start and interrupt turns, run explicit skills, track partial replies, coordinate compaction, and apply model selections. |
+| Agent | `src/agent.rs` | Run a turn, create workers, emit events, record messages, and manage the background summary task. |
+| Persistence | `src/session.rs` | Own the JSONL journal, history snapshots, summary boundaries, resumption, locking, and cleanup. |
+| Instructions and prompts | `src/context.rs`, `src/prompts.rs` | Use `context.rs` for instruction and skill discovery. Keep model-facing prompts in `prompts.rs`, except for tool descriptions. |
+
+Keep Ratatui and Crossterm out of session and provider logic. Render the controller's partial reply directly. UI notices stay local. Only the agent and session layer decide what enters the journal or future model context.
+
+## Providers and model selection
+
+- `src/config.rs` and `src/defaults.toml` define saved preferences. Give each setting a commented default. Existing partial config files must keep working.
+- `src/providers/auth.rs` owns connected accounts, credential checks and sign-in preferences. `/provider` connects accounts. It leaves the active provider, model and reasoning effort unchanged.
+- `src/providers/models.rs` owns per-run model choices and validation. `/model` lists all providers together. Apply a selection through the controller after confirmation. Running turns, their workers and summaries retain their original selection.
+- Accept new API keys only through the masked field. Keep these keys out of prompts, transcripts, config, logs and child-process environments. Let the provider CLI manage subscription credentials.
+- To add a provider, create `src/providers/<name>/`, add its `ProviderId` and backend mapping in `src/providers/mod.rs`, and supply its config defaults. Implement the model catalog and effort rules in `mod.rs`, authentication in `auth.rs`, API encoding and decoding in `api.rs`, and CLI flags and events in `subscription.rs`.
+- Shared provider modules own HTTP streaming, the tool loop, subprocess lifetime and the local MCP bridge. Keep provider-specific wire formats inside the provider directory. Replay data belongs only to the current request loop.
+
+## Tools and commands
+
+- For a new tool, add `src/tools/<name>/lib.rs` and the action file alongside it. Define the name, schema, description, handler and worker availability together. Declare the module and register its definition once in `TOOLS` in `src/tools/mod.rs`. Use `read_file` as an example. Related terminal tools share a directory.
+- API and MCP calls enter `tools::execute`. Explicit skill invocations enter `tools::explicit`. Both use the same dispatcher, including shell snippets embedded in skills. Keep any future permission checks at this shared boundary. Workers cannot spawn more workers.
+- Turn-ending tools use `Action::Finish`. Inspect the whole batch before executing sibling calls or recording assistant text. A decline leaves the user message and completed work intact and adds no decline record or follow-up request.
+- For a slash command, add a file under `src/ui/commands/`. Define its `COMMAND`, aliases, argument syntax, completions and handler there. Declare the module and add the command to `COMMANDS` in `mod.rs`. Help, completion and dispatch share that list. Built-ins stay local. A skill with a conflicting name remains accessible through `$name`.
+
+## Session invariants
+
+Preserve compatibility with existing JSONL sessions. Compaction summarizes a snapshot and keeps the transcript available for scrolling. Only a successful, current summary may advance the saved boundary. Preserve messages that arrived while it ran. Manual compaction defaults to synchronous. Automatic and asynchronous summaries allow further turns.
+
+## Verification and documentation
+
+Use `cargo fmt --all -- --check`, `cargo check --locked --bin ll` and `cargo clippy --locked --bin ll -- -D warnings` for static checks. Run tests only when the user requests them.
+
+`CLAUDE.md` and `AGENTS.md` are hard links in this workspace. Edit in place and verify with `ls -li CLAUDE.md AGENTS.md`. Both names should show the same inode. Git stores their contents independently, so check the link after a fresh checkout or an editor save that replaces a file.

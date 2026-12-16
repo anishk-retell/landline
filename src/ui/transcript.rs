@@ -1,0 +1,210 @@
+use std::sync::Arc;
+
+use ratatui::{prelude::*, widgets::Paragraph};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use super::view::*;
+use crate::{session::Message, tools};
+
+#[derive(Default)]
+pub struct Transcript {
+    pub messages: Vec<Arc<Message>>,
+    pub expanded: bool,
+    pub scroll: usize,
+    pub page: usize,
+    width: usize,
+    cached: usize,
+    last_height: usize,
+    lines: Vec<Line<'static>>,
+}
+
+impl Transcript {
+    pub fn new(messages: Vec<Arc<Message>>, expanded: bool) -> Self {
+        Self {
+            messages,
+            expanded,
+            ..Self::default()
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        self.expanded = !self.expanded;
+        self.width = 0;
+    }
+
+    pub fn note(&mut self, text: String) {
+        self.messages.push(Arc::new(Message::Notice(text)));
+        self.scroll = 0;
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, partial: &str) {
+        let width = usize::from(area.width.saturating_sub(3)).max(2);
+        if self.width != width {
+            self.width = width;
+            self.lines.clear();
+            self.cached = 0;
+            self.last_height = 0;
+        }
+        for message in &self.messages[self.cached..] {
+            render(&mut self.lines, message, width, self.expanded);
+        }
+        self.cached = self.messages.len();
+        let fixed = self.lines.len();
+        if !partial.is_empty() {
+            assistant(&mut self.lines, partial, width);
+        }
+        // While reading an older page, keep it anchored as more text arrives.
+        if self.scroll > 0 && self.last_height > 0 {
+            self.scroll = self
+                .scroll
+                .saturating_add(self.lines.len())
+                .saturating_sub(self.last_height);
+        }
+        self.last_height = self.lines.len();
+        self.page = area.height as usize;
+        self.scroll = self.scroll.min(self.lines.len().saturating_sub(self.page));
+        let end = self.lines.len() - self.scroll;
+        let start = end.saturating_sub(self.page);
+        frame.render_widget(Paragraph::new(self.lines[start..end].to_vec()), area);
+        self.lines.truncate(fixed);
+    }
+}
+
+fn render(lines: &mut Vec<Line<'static>>, message: &Message, width: usize, expanded: bool) {
+    match message {
+        Message::User(text) => {
+            lines.push(Line::from("  YOU").fg(IRIS).bold());
+            for line in wrap(text, width) {
+                lines.push(Line::from(vec!["▎ ".fg(IRIS), line.fg(TEXT)]).bg(PANEL));
+            }
+            lines.push(Line::default());
+        }
+        Message::Assistant(text) => assistant(lines, text, width),
+        Message::Notice(text) => {
+            for line in wrap(text, width) {
+                lines.push(Line::from(vec!["· ".fg(GOLD), line.fg(GOLD)]));
+            }
+            lines.push(Line::default());
+        }
+        Message::Tool {
+            call,
+            output,
+            failed,
+        } => {
+            let failed = *failed;
+            let accent = if failed { CORAL } else { ACCENT };
+            let detail = tools::detail(call, Some(output));
+            lines.push(Line::from(vec![
+                if failed {
+                    "× ".fg(accent)
+                } else {
+                    "✓ ".fg(accent)
+                },
+                call.name.clone().fg(accent).bold(),
+                format!("  {}", detail.lines().next().unwrap_or_default()).fg(MUTED),
+            ]));
+            if expanded && let Some(arguments) = call.arguments.as_object() {
+                for (key, value) in arguments {
+                    let text = value
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.to_string());
+                    for line in wrap(&format!("{key}  {text}"), width) {
+                        lines.push(Line::from(vec!["│ ".fg(EDGE), line.fg(IRIS)]));
+                    }
+                }
+            }
+            if expanded || failed {
+                let mut output = wrap(output, width).into_iter();
+                let count = if expanded { usize::MAX } else { 3 };
+                for line in output.by_ref().take(count) {
+                    lines.push(Line::from(vec![
+                        "│ ".fg(EDGE),
+                        line.fg(if failed { CORAL } else { MUTED }),
+                    ]));
+                }
+                if output.next().is_some() {
+                    lines.push(Line::from("  …  Ctrl+T for details").fg(MUTED));
+                }
+            }
+        }
+    }
+}
+
+fn assistant(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
+    lines.push(Line::from("  LANDLINE").fg(ACCENT).bold());
+    let mut fenced = false;
+    for raw in text.lines() {
+        if let Some(lang) = raw.trim_start().strip_prefix("```") {
+            fenced = !fenced;
+            lines.push(Line::from(format!("  ── {lang}")).fg(MUTED));
+            continue;
+        }
+        let heading = !fenced && raw.starts_with('#');
+        let raw = if heading {
+            raw.trim_start_matches('#').trim_start()
+        } else {
+            raw
+        };
+        for part in wrap(raw, width) {
+            let line = if fenced {
+                Line::from(vec!["│ ".fg(EDGE), part.fg(Color::Rgb(177, 214, 255))]).bg(PANEL)
+            } else if heading {
+                Line::from(format!("  {part}")).fg(ACCENT).bold()
+            } else {
+                let mut spans = vec!["  ".into()];
+                for (index, phrase) in part.split('`').enumerate() {
+                    if index % 2 == 1 {
+                        spans.push(phrase.to_owned().fg(IRIS));
+                    } else {
+                        for (i, segment) in phrase.split("**").enumerate() {
+                            let span = segment.to_owned().fg(TEXT);
+                            spans.push(if i % 2 == 1 { span.bold() } else { span });
+                        }
+                    }
+                }
+                Line::from(spans)
+            };
+            lines.push(line);
+        }
+    }
+    lines.push(Line::default());
+}
+
+// Wrap once per message/width instead of walking the complete history every frame.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for raw in text.split('\n') {
+        let clean = raw.replace('\t', "    ");
+        let mut line = String::new();
+        let mut cols = 0;
+        for word in clean.split_word_bounds() {
+            if word.chars().any(char::is_control) {
+                continue;
+            }
+            if cols > 0 && cols + word.width() > width {
+                lines.push(std::mem::take(&mut line));
+                cols = 0;
+                if word.trim().is_empty() {
+                    continue;
+                }
+            }
+            if word.width() <= width {
+                line.push_str(word);
+                cols += word.width();
+            } else {
+                for g in word.graphemes(true) {
+                    if cols + g.width() > width {
+                        lines.push(std::mem::take(&mut line));
+                        cols = 0;
+                    }
+                    line.push_str(g);
+                    cols += g.width();
+                }
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}

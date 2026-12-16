@@ -1,0 +1,47 @@
+# Initial provider. Choose "openai" or "claude". Use /model to switch.
+provider = "openai"
+
+# "auto" prefers the provider's API key when set, otherwise its signed-in CLI.
+# Use "api-key" or "subscription" to set the initial connection method.
+auth = "auto"
+
+# Responses API model. Leave empty to use the CLI default on subscriptions.
+openai_model = "gpt-5.4"
+
+# Messages API model. Leave empty to use the CLI default on subscriptions.
+claude_model = "claude-sonnet-5-5"
+
+# OpenAI reasoning effort. "default" leaves the choice to the provider.
+# Depending on model, choose none, low, medium, high, xhigh or max.
+openai_reasoning_effort = "default"
+
+# Claude reasoning effort. Choose default, low, medium, high, xhigh or max.
+claude_reasoning_effort = "default"
+
+# Path or command name of the signed-in Codex CLI.
+codex_command = "codex"
+
+# Path or command name of the signed-in Claude Code CLI.
+claude_command = "claude"
+
+# Start a background summary at this many bytes of active conversation.
+compact_after_bytes = 180000
+
+# Maximum tokens in a single API response, including tool calls.
+max_output_tokens = 16384
+
+# Maximum bytes returned by a file read or shell command.
+tool_output_bytes = 32768
+
+# Terminate a shell if a command takes longer than this many seconds.
+command_timeout_seconds = 120
+
+# Number of independent workers a spawn_agent call may start in parallel.
+max_subagents = 4
+
+# Show expanded tool results initially. Toggle with Ctrl+T.
+expand_tools = false
+
+# Prevent idle system sleep during active turns and background summaries.
+# Does not keep the display on. Requires caffeinate or systemd-inhibit.
+keep_computer_active_while_agent_running = false

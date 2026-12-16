@@ -1,0 +1,135 @@
+pub mod start_shell;
+pub mod submit_command;
+
+use std::{collections::HashMap, path::Path, process::Stdio, sync::Mutex, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
+use nix::{
+    sys::signal::{Signal, killpg},
+    unistd::Pid,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, Command},
+    time::timeout,
+};
+use uuid::Uuid;
+
+#[derive(Default)]
+pub struct Shells(Mutex<HashMap<String, Shell>>);
+
+struct Output {
+    code: i32,
+    text: String,
+}
+
+struct Shell {
+    child: Child,
+    group: Pid,
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        // Each shell owns a separate process group, including its foreground job.
+        let _ = killpg(self.group, Signal::SIGKILL);
+        let _ = self.child.start_kill();
+    }
+}
+
+impl Shell {
+    fn spawn(dir: &Path) -> Result<Self> {
+        let child = Command::new("/bin/sh")
+            .current_dir(dir)
+            .process_group(0)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("Starting a shell in {}", dir.display()))?;
+        let group = Pid::from_raw(child.id().context("Shell exited during startup")? as i32);
+        Ok(Self { child, group })
+    }
+
+    async fn execute(&mut self, command: &str, limit: usize, seconds: u64) -> Result<Output> {
+        ensure!(!command.contains('\0'), "Commands cannot contain NUL bytes");
+        timeout(Duration::from_secs(seconds), self.exchange(command, limit))
+            .await
+            .with_context(|| format!("Timed out after {seconds}s. The shell was terminated."))?
+    }
+
+    async fn exchange(&mut self, command: &str, limit: usize) -> Result<Output> {
+        // eval runs in the persistent shell. Give the command its own stdin so a
+        // reader cannot consume the framing command or the next request.
+        let id = Uuid::new_v4();
+        let marker = format!("\x1e{id}:");
+        let quoted = command.replace('\'', "'\\''");
+        let script = format!(
+            "exec 2>&1\neval '{quoted}' </dev/null\ncommand printf '\\036%s:%s\\037' '{id}' \"$?\"\n"
+        );
+        self.child
+            .stdin
+            .as_mut()
+            .context("Missing shell input")?
+            .write_all(script.as_bytes())
+            .await?;
+        let pipe = self.child.stdout.as_mut().context("Missing shell output")?;
+        let mut result = Vec::new();
+        let mut pending = Vec::new();
+        let mut buffer = [0u8; 8192];
+        let mut truncated = false;
+        loop {
+            let n = pipe.read(&mut buffer).await?;
+            if n == 0 {
+                let status = self.child.wait().await?;
+                result.extend(pending.into_iter().take(limit.saturating_sub(result.len())));
+                bail!(
+                    "Shell exited ({status}). Start another shell.\n{}",
+                    String::from_utf8_lossy(&result)
+                );
+            }
+            pending.extend_from_slice(&buffer[..n]);
+            let delimiter = pending
+                .windows(marker.len())
+                .position(|s| s == marker.as_bytes());
+            let count = delimiter.unwrap_or_else(|| pending.len().saturating_sub(marker.len() - 1));
+            let keep = count.min(limit.saturating_sub(result.len()));
+            result.extend_from_slice(&pending[..keep]);
+            truncated |= keep < count;
+            pending.drain(..count);
+            if delimiter.is_some()
+                && let Some(end) = pending.iter().position(|b| *b == 0x1f)
+            {
+                let code = std::str::from_utf8(&pending[marker.len()..end])?.parse::<i32>()?;
+                let suffix = if truncated {
+                    "\n[Output truncated]"
+                } else {
+                    ""
+                };
+                return Ok(Output {
+                    code,
+                    text: format!("{}{suffix}", String::from_utf8_lossy(&result)),
+                });
+            }
+        }
+    }
+}
+
+pub async fn capture(agent: &crate::agent::Agent, command: &str) -> Result<String> {
+    let config = &agent.env.config;
+    let mut shell = Shell::spawn(&agent.env.cwd)?;
+    let response = shell
+        .execute(
+            command,
+            config.tool_output_bytes,
+            config.command_timeout_seconds,
+        )
+        .await?;
+    ensure!(
+        response.code == 0,
+        "Skill command failed (exit {}): {}",
+        response.code,
+        response.text
+    );
+    Ok(response.text.trim_end().to_owned())
+}
