@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use zeroize::Zeroizing;
 
 use super::{App, Overlay, signin::Login};
-use crate::group::invitation_name;
+use crate::group::NameSuggestions;
 use crate::providers::{Auth, Effort, Models, ProviderId};
 use crate::roles::Profile;
 use roles::{Page, RolePicker};
@@ -43,6 +43,7 @@ impl ModelDraft {
             app.overlay = Some(Overlay::Selector(Selector::Name {
                 draft: self.clone(),
                 profile: profile.cloned(),
+                suggestions: NameSuggestions::new(),
                 value: String::new(),
             }));
             return Ok(());
@@ -81,15 +82,16 @@ pub(super) enum Selector {
     Name {
         draft: ModelDraft,
         profile: Option<Profile>,
+        suggestions: NameSuggestions,
         value: String,
     },
 }
 
 // An agent can take a suggested name while the picker is open. Render and
 // confirm against the current roster, preserving any explicit name.
-fn draft_name(app: &App, value: &str) -> String {
+fn draft_name(app: &App, suggestions: &NameSuggestions, value: &str) -> String {
     let roster = app.controller.group().unwrap().roster();
-    invitation_name(roster, (!value.trim().is_empty()).then_some(value))
+    suggestions.resolve(roster, (!value.trim().is_empty()).then_some(value))
 }
 
 fn model_label(model: &str) -> &str {
@@ -347,10 +349,11 @@ impl Selector {
             Self::Name {
                 draft,
                 profile,
+                suggestions,
                 value,
             } => {
                 if key.code == Enter {
-                    let name = draft_name(app, value);
+                    let name = draft_name(app, suggestions, value);
                     let added = app.controller.add_participant(
                         name.clone(),
                         draft.provider,

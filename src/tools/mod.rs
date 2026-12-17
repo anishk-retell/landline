@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     path::PathBuf,
     sync::{Arc, LazyLock},
 };
@@ -6,7 +7,6 @@ use std::{
 use anyhow::{Context, Result, bail};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
 use crate::{
@@ -31,6 +31,8 @@ mod load_skill;
 mod read_file;
 #[path = "terminal/lib.rs"]
 mod terminal;
+#[path = "wait_for_agent/lib.rs"]
+mod wait_for_agent;
 #[path = "write_file/lib.rs"]
 mod write_file;
 
@@ -44,8 +46,12 @@ enum Source {
 
 type Handler = for<'a> fn(&'a Agent, &'a Value, Source) -> BoxFuture<'a, Result<String>>;
 
+type BackgroundWork = BoxFuture<'static, Result<String>>;
+
 enum Action {
     Run(Handler),
+    // Validate and subscribe before returning a task ID. Only the wait runs later.
+    Background(fn(&Agent, &Value) -> Result<BackgroundWork>),
     Finish(fn() -> Turn),
 }
 
@@ -109,6 +115,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         get_global_workspace::definition(),
         load_skill::definition(),
         add_participant::definition(),
+        wait_for_agent::definition(),
         decline_to_respond::definition(),
     ]
 });
@@ -146,32 +153,58 @@ enum Request<'a> {
     SkillCommand(&'a str),
 }
 
+enum Dispatch {
+    Output(String),
+    Background { id: Uuid, work: BackgroundWork },
+}
+
 // Every action goes through this boundary, including shell snippets embedded
 // in skills. A snippet's output belongs to the enclosing skill's tool result.
-async fn dispatch(agent: &Agent, request: Request<'_>) -> Result<String> {
-    match request {
-        Request::SkillCommand(command) => terminal::capture(agent, command).await,
-        Request::Tool(call, source) => {
-            let tool = lookup(agent, &call.name)
-                .with_context(|| format!("Unknown tool: {}", call.name))?;
-            let Action::Run(run) = tool.action else {
-                bail!("Turn control cannot run as an ordinary tool");
-            };
-            // Keep scheduling metadata out of strict handler inputs (e.g.
-            // invitations), while preserving the provider's original arguments.
-            if let Some(args) = call
-                .arguments
-                .as_object()
-                .filter(|args| args.contains_key("async"))
-            {
-                let mut args = args.clone();
-                args.remove("async");
-                run(agent, &Value::Object(args), source).await
-            } else {
-                run(agent, &call.arguments, source).await
-            }
+async fn dispatch(agent: &Agent, request: Request<'_>) -> Result<Dispatch> {
+    let (call, source) = match request {
+        Request::SkillCommand(command) => {
+            return terminal::capture(agent, command)
+                .await
+                .map(Dispatch::Output);
         }
+        Request::Tool(call, source) => (call, source),
+    };
+    let tool = lookup(agent, &call.name).with_context(|| format!("Unknown tool: {}", call.name))?;
+    // Keep scheduling metadata out of strict handler inputs (e.g. invitations),
+    // while preserving the provider's original arguments.
+    let mut args = Cow::Borrowed(&call.arguments);
+    let background = match call.arguments.get("async") {
+        None => false,
+        Some(Value::Bool(background)) => {
+            args.to_mut().as_object_mut().unwrap().remove("async");
+            *background
+        }
+        _ => bail!("async must be a boolean"),
+    };
+    if let Action::Run(run) = tool.action
+        && !background
+    {
+        return run(agent, &args, source).await.map(Dispatch::Output);
     }
+
+    let slot = agent.reserve_background()?;
+    let id = Uuid::new_v4();
+    let work: BackgroundWork = match tool.action {
+        Action::Run(run) => {
+            let worker = agent.background_worker(id);
+            let args = args.into_owned();
+            Box::pin(async move { run(&worker, &args, source).await })
+        }
+        Action::Background(prepare) => prepare(agent, &args)?,
+        Action::Finish(_) => bail!("Turn control cannot run as an ordinary tool"),
+    };
+    Ok(Dispatch::Background {
+        id,
+        work: Box::pin(async move {
+            let _slot = slot;
+            work.await
+        }),
+    })
 }
 
 fn default_detail(call: &Call, _: Option<&str>) -> String {
@@ -196,19 +229,9 @@ async fn run_one(agent: &Agent, call: Call, source: Source) -> Result<Arc<Messag
     } else {
         agent.activity(&format!("{} · {detail}", call.name));
     }
-    let result = match call.arguments.get("async") {
-        None | Some(Value::Bool(false)) => dispatch(agent, Request::Tool(&call, source)).await,
-        Some(Value::Bool(true)) if lookup(agent, &call.name).is_none() => {
-            Err(anyhow::anyhow!("Unknown tool: {}", call.name))
-        }
-        Some(Value::Bool(true)) => match agent.reserve_background() {
-            Ok(slot) => return launch(agent, call, detail, slot),
-            Err(error) => Err(error),
-        },
-        _ => Err(anyhow::anyhow!("async must be a boolean")),
-    };
-    let (output, failed) = match result {
-        Ok(output) => (output, false),
+    let (output, failed) = match dispatch(agent, Request::Tool(&call, source)).await {
+        Ok(Dispatch::Output(output)) => (output, false),
+        Ok(Dispatch::Background { id, work }) => return launch(agent, call, detail, id, work),
         Err(error) if matches!(source, Source::User) => return Err(error),
         Err(error) => (format!("{error:#}"), true),
     };
@@ -225,15 +248,16 @@ fn launch(
     agent: &Agent,
     call: Call,
     detail: String,
-    slot: OwnedSemaphorePermit,
+    id: Uuid,
+    work: BackgroundWork,
 ) -> Result<Arc<Message>> {
     let task = BackgroundTask {
-        id: Uuid::new_v4(),
+        id,
         participant: agent.participant.clone(),
         tool: call.name.clone(),
         detail,
     };
-    // Commit before dispatch. This acknowledgement is the only result for
+    // Commit before launch. This acknowledgement is the only result for
     // the provider's call ID, even when the tool completes immediately.
     let ack = agent.record(Message::Tool {
         participant: task.participant.clone(),
@@ -242,18 +266,7 @@ fn launch(
         output: format!("Started background task {}", task.id),
         failed: false,
     })?;
-    let worker = agent.background_worker(task.id);
-    let request = ack.clone();
-    agent.launch(
-        task,
-        Box::pin(async move {
-            let _slot = slot;
-            let Message::Tool { call, .. } = request.as_ref() else {
-                unreachable!()
-            };
-            dispatch(&worker, Request::Tool(call, Source::Model)).await
-        }),
-    );
+    agent.launch(task, work);
     Ok(ack)
 }
 

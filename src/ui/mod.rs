@@ -16,10 +16,11 @@ use anyhow::Result;
 use crossterm::{
     event::{
         DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent,
-        KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseEventKind,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
+    style::Print,
 };
 use futures_util::StreamExt;
 use ratatui::{DefaultTerminal, layout::Rect};
@@ -38,10 +39,13 @@ use signin::Login;
 use transcript::Transcript;
 
 pub fn enable_input_modes() -> io::Result<()> {
-    // Ask supporting terminals to distinguish Shift+Enter from plain Enter.
+    // Normal tracking with SGR coordinates reports wheel events without
+    // requesting a redraw for every pointer movement like EnableMouseCapture.
+    // The keyboard flags distinguish Shift+Enter from plain Enter.
     execute!(
         io::stdout(),
         EnableBracketedPaste,
+        Print("\x1b[?1000h\x1b[?1006h"),
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     )
 }
@@ -50,8 +54,23 @@ pub fn disable_input_modes() -> io::Result<()> {
     execute!(
         io::stdout(),
         PopKeyboardEnhancementFlags,
+        Print("\x1b[?1006l\x1b[?1000l"),
         DisableBracketedPaste
     )
+}
+
+// Preserve wheel navigation in focused menus without sending synthetic
+// arrow keys to the chat editor.
+fn menu_event(event: Event) -> Event {
+    if let Event::Mouse(mouse) = event {
+        let code = match mouse.kind {
+            MouseEventKind::ScrollUp => KeyCode::Up,
+            MouseEventKind::ScrollDown => KeyCode::Down,
+            _ => return event,
+        };
+        return Event::Key(KeyEvent::from(code));
+    }
+    event
 }
 
 enum Overlay {
@@ -248,13 +267,6 @@ impl App {
             }
             Esc => self.transcript.scroll = 0,
             Char('t') if ctrl => self.transcript.toggle(),
-            PageUp => self.transcript.scroll += self.transcript.page.saturating_sub(2).max(1),
-            PageDown => {
-                self.transcript.scroll = self
-                    .transcript
-                    .scroll
-                    .saturating_sub(self.transcript.page.saturating_sub(2).max(1))
-            }
             F(1) => self.overlay = Some(Overlay::Help(0)),
             F(2) => self.overlay = Some(Overlay::skills()),
             F(3) if self.controller.group().is_some() => self.open_members(),
@@ -303,7 +315,17 @@ pub async fn run(
         tokio::select! {
             event = events.next() => {
                 let Some(event) = event else { break };
-                match event? {
+                let event = event?;
+                let event = if app.overlay.is_some() { menu_event(event) } else { event };
+                match event {
+                    Event::Mouse(mouse) if app.overlay.is_none() => {
+                        let scroll = &mut app.transcript.scroll;
+                        match mouse.kind {
+                            MouseEventKind::ScrollUp => *scroll = scroll.saturating_add(3),
+                            MouseEventKind::ScrollDown => *scroll = scroll.saturating_sub(3),
+                            _ => {}
+                        }
+                    }
                     Event::Key(key) if key.kind != KeyEventKind::Release => match app.key(key) {
                         Ok(true) => break,
                         Ok(false) => {}

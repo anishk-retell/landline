@@ -96,24 +96,38 @@ pub fn validate_name(name: &str, roster: &[Participant]) -> Result<()> {
     Ok(())
 }
 
-pub fn invitation_name(roster: &[Participant], requested: Option<&str>) -> String {
-    if let Some(name) = requested.map(str::trim) {
-        return name.strip_prefix('@').unwrap_or(name).to_owned();
+// Shuffle once per invitation so redrawing the picker and confirming the
+// name use the same order, even if another agent joins in the meantime.
+pub struct NameSuggestions(Vec<&'static str>);
+
+impl NameSuggestions {
+    pub fn new() -> Self {
+        let mut names = vec![
+            "Pip", "Mochi", "Pickle", "Fig", "Waffle", "Nimbus", "Pepper", "Orbit", "Sprout",
+            "Tofu", "Pixel", "Juniper", "Toast", "Pesto", "Miso", "Cricket",
+        ];
+        fastrand::shuffle(&mut names);
+        Self(names)
     }
-    const NAMES: &[&str] = &[
-        "Pip", "Mochi", "Pickle", "Fig", "Waffle", "Nimbus", "Pepper", "Orbit", "Sprout", "Tofu",
-        "Pixel", "Juniper", "Toast", "Pesto", "Miso", "Cricket",
-    ];
-    for i in 0.. {
-        let mut name = NAMES[i % NAMES.len()].to_owned();
-        if i >= NAMES.len() {
-            name.push_str(&(i / NAMES.len() + 1).to_string());
+
+    pub fn resolve(&self, roster: &[Participant], requested: Option<&str>) -> String {
+        if let Some(name) = requested.map(str::trim) {
+            return name.strip_prefix('@').unwrap_or(name).to_owned();
         }
-        if !roster.iter().any(|p| p.matches(&name)) {
-            return name;
+        for round in 1.. {
+            for base in &self.0 {
+                let name = if round == 1 {
+                    base.to_string()
+                } else {
+                    format!("{base}{round}")
+                };
+                if !roster.iter().any(|p| p.matches(&name)) {
+                    return name;
+                }
+            }
         }
+        unreachable!()
     }
-    unreachable!()
 }
 
 // Avoid matching email addresses, escaped handles, or the prefix of a longer

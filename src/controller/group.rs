@@ -4,12 +4,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use tokio::sync::oneshot;
 
 use super::{Controller, RunningTurn};
 use crate::{
-    agent::{Agent, Trigger},
+    agent::{Agent, Trigger, TurnEnd},
     context::Invocation,
-    group::{Invitation, Participant, invitation_name, recipients},
+    group::{Invitation, NameSuggestions, Participant, recipients},
     providers::{Accounts, Auth, Effort, Models, Selection},
     roles::{self, Profile},
     session::Message,
@@ -32,6 +33,7 @@ pub struct Group {
     roster: Vec<Participant>,
     agents: HashMap<String, Agent>,
     queue: VecDeque<Request>,
+    waiters: HashMap<String, Vec<oneshot::Sender<TurnEnd>>>,
 }
 
 impl Controller {
@@ -72,7 +74,7 @@ impl Controller {
             .as_deref()
             .map(roles::normalize)
             .transpose()?;
-        let name = invitation_name(group.roster(), invitation.name.as_deref());
+        let name = NameSuggestions::new().resolve(group.roster(), invitation.name.as_deref());
         group.add(&self.agent, name, selection, role.as_deref())
     }
 }
@@ -102,6 +104,7 @@ impl Group {
             roster,
             agents,
             queue: VecDeque::new(),
+            waiters: HashMap::new(),
         })
     }
 
@@ -117,6 +120,30 @@ impl Group {
         self.queue
             .iter()
             .map(|request| self.roster[request.index].name.as_str())
+    }
+
+    pub(super) fn wait_for_turn(
+        &mut self,
+        name: String,
+        done: oneshot::Sender<TurnEnd>,
+        turns: &[RunningTurn],
+    ) {
+        // A preceding mention may already be queued in this same event batch.
+        if turns.iter().any(|turn| turn.is_for(&name))
+            || self.pending().any(|target| target == name)
+        {
+            self.waiters.entry(name).or_default().push(done);
+        } else {
+            let _ = done.send(TurnEnd::Idle);
+        }
+    }
+
+    pub(super) fn end_turn(&mut self, name: &str, outcome: TurnEnd) {
+        if let Some(waiters) = self.waiters.remove(name) {
+            for done in waiters {
+                let _ = done.send(outcome);
+            }
+        }
     }
 
     pub(super) fn agents(&self) -> impl Iterator<Item = &Agent> {
@@ -210,14 +237,18 @@ impl Group {
         let request = self.queue.remove(position)?;
         let person = &self.roster[request.index];
         let agent = self.agents.get_mut(&person.name).unwrap();
-        Some(
-            prepare(agent, person, accounts, request.mention)
-                .with_context(|| format!("Could not start @{}", person.name)),
-        )
+        let ready = prepare(agent, person, accounts, request.mention)
+            .with_context(|| format!("Could not start @{}", person.name));
+        if ready.is_err() {
+            let name = person.name.clone();
+            self.end_turn(&name, TurnEnd::CouldNotStart);
+        }
+        Some(ready)
     }
 
     pub(super) fn cancel(&mut self) {
         self.queue.clear();
+        self.waiters.clear();
     }
 }
 

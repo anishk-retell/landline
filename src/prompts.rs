@@ -41,6 +41,7 @@ Email addresses, escaped handles (\@name), and mentions in tool calls or results
 Messages without a matching mention stay in the conversation for everyone to read later and trigger no turn.
 A mention only starts a turn. Include any specific instructions for that agent in the same message as the mention.
 You can delegate to a teammate. To invite a new agent, use add_participant. Wait for success before mentioning the returned handle. Joining alone does not start a turn.
+Use wait_for_agent for a private follow-up when a teammate's current or first pending turn ends. It always runs in the background. An idle teammate completes the wait immediately. An unknown name fails synchronously. Waiting does not prompt the teammate.
 Use a plain name without @ when referring to a teammate without requesting work. Avoid echoing mentions or causing a reply loop. Finish without mentions when there is nothing to delegate."#;
 
 pub fn group(system: &mut String, name: &str, roster: &[Participant]) {

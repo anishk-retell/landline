@@ -364,7 +364,7 @@ fn footer(frame: &mut Frame, area: Rect, app: &App, busy: bool) {
                     "tools"
                 },
             )),
-            Some(("PgUp/Dn", "scroll")),
+            Some(("Wheel", "scroll")),
         ]
         .into_iter()
         .flatten(),
@@ -421,14 +421,14 @@ const SHORTCUTS: &[(&str, &str)] = &[
         "Ctrl+U / K / W",
         "Delete before cursor, after cursor or word",
     ),
-    ("PgUp / PgDn", "Scroll conversation"),
+    ("Wheel / trackpad", "Scroll conversation"),
     (
         "Ctrl+T",
         "Toggle between the last four tool rows and full tool history",
     ),
     ("F2", "Find a skill and insert it"),
     ("$name / /name", "Invoke a skill with optional arguments"),
-    ("/ · Tab", "Browse and complete commands or skills"),
+    ("/ · Tab", "Browse and complete commands"),
     (
         "Esc / Ctrl+D",
         "Stop turns and background tools or return to latest reply / quit",

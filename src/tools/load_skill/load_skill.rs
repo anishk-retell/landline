@@ -38,9 +38,12 @@ pub async fn run(agent: &Agent, args: &Value, source: tools::Source) -> Result<S
             Part::Text(text) => body.push_str(&text),
             Part::Command(command) => {
                 agent.activity(&format!("{name} · {command}"));
-                body.push_str(
-                    &tools::dispatch(agent, tools::Request::SkillCommand(&command)).await?,
-                );
+                let tools::Dispatch::Output(output) =
+                    tools::dispatch(agent, tools::Request::SkillCommand(&command)).await?
+                else {
+                    unreachable!("Embedded commands always run inline")
+                };
+                body.push_str(&output);
             }
         }
     }

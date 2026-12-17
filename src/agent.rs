@@ -39,6 +39,13 @@ pub enum Trigger {
     Background(Vec<Arc<Message>>),
 }
 
+#[derive(Clone, Copy)]
+pub enum TurnEnd {
+    Idle,
+    Finished,
+    CouldNotStart,
+}
+
 pub enum Event {
     Message {
         message: Arc<Message>,
@@ -47,6 +54,10 @@ pub enum Event {
     Launch {
         task: BackgroundTask,
         work: BoxFuture<'static, Result<String>>,
+    },
+    WaitForTurn {
+        name: String,
+        done: oneshot::Sender<TurnEnd>,
     },
     AddParticipant {
         task_id: Option<Uuid>,
@@ -165,6 +176,22 @@ impl Agent {
 
     pub fn register(&self, person: &Participant) -> Result<()> {
         self.history.lock().unwrap().add_participant(person)
+    }
+
+    pub fn wait_for_turn(&self, name: &str) -> Result<oneshot::Receiver<TurnEnd>> {
+        // Resolve against the live roster before acknowledging a background task.
+        let history = self.history.lock().unwrap();
+        let person = history
+            .participants()
+            .iter()
+            .find(|person| person.matches(name))
+            .with_context(|| format!("Unknown participant: @{name}"))?;
+        let (done, result) = oneshot::channel();
+        self.emit(Event::WaitForTurn {
+            name: person.name.clone(),
+            done,
+        });
+        Ok(result)
     }
 
     pub async fn invite(&self, invitation: Invitation) -> Result<Participant> {

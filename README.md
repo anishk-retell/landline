@@ -46,12 +46,13 @@ Landline's tools over a private local MCP connection.
 | Control | Action |
 | --- | --- |
 | Enter · Shift+Enter | Send a message · insert a newline |
-| ↑ / ↓ · PgUp / PgDn | Recall messages · scroll the transcript |
+| Mouse wheel or trackpad | Scroll the transcript without changing the draft |
+| ↑ / ↓ | Move between draft lines or recall prompts |
 | Ctrl+T | Toggle full tool arguments and results |
 | F1 | Open help. Scroll with ↑ / ↓ or PgUp / PgDn and close with Esc. |
 | F2 | Search skills |
 | F3 · `@` in a group | View members or invite an agent · complete a mention |
-| `/` · Tab | Browse commands and skills · complete the highlighted item |
+| `/` · Tab | Browse commands · complete the highlighted item |
 | Esc · Ctrl+D | Stop turns and background tools · quit |
 
 If your terminal sends Shift+Enter as plain Enter, use Alt+Enter for a newline.
@@ -66,8 +67,8 @@ A `↵` marks a line break and a trailing `…` marks a shortened command.
 
 ### Background tools
 
-Tools wait for a result by default. An agent can pass `"async": true` to any
-executable tool to get a task ID immediately and keep working. For example,
+Most tools wait for a result by default. An agent can pass `"async": true`
+to those tools to get a task ID immediately and keep working. For example,
 this call runs a build in an existing shell.
 
 ```json
@@ -96,9 +97,10 @@ Resuming restores the transcript without restarting jobs or replaying follow-ups
 
 Start a group with `lln gc`. You begin alone and can post notes immediately.
 Use `/provider` to connect accounts, then `/add_participant` to choose a
-model, reasoning effort, optional role and name. Press Enter on the suggested
-name to accept it, or type your own. Names start with a letter or digit and
-can contain letters, digits, underscores and hyphens, up to 24 characters.
+model, reasoning effort, optional role and name. Landline suggests an unused
+name at random. Press Enter to accept it, or type your own. Names start with
+a letter or digit and can contain letters, digits, underscores and hyphens,
+up to 24 characters.
 Each name identifies one participant for the life of the group.
 
 Agents can invite teammates with the group-only `add_participant` tool.
@@ -109,7 +111,7 @@ For example, you can ask Pip to invite a reviewer.
 
 The agent chooses a `model` and can set `reasoning_effort`, an existing
 `role` and a `name`. By default, Landline uses the model's default effort,
-assigns no role and picks a free name. It uses a connected account and
+assigns no role and picks an unused name at random. It uses a connected account and
 infers the provider from the model ID. The agent can specify `provider`
 for a custom model ID or `default`. A new member joins immediately and
 waits for a fresh @mention before taking a turn.
@@ -132,6 +134,14 @@ can delegate with the same syntax. A message requests one turn per distinct
 recipient. If an agent is busy, it handles later requests in arrival order
 while other agents keep working. For a review that depends on a draft,
 ask Pip to mention Mochi when the draft is ready.
+
+An agent can call `wait_for_agent` with `{"name": "Pip"}` to get a private
+follow-up when Pip's current turn ends. If Pip is waiting to start, the
+wait covers the first queued turn. Later turns and background jobs
+don't extend the wait. This group-only tool always runs in the background.
+Even if Pip is already idle, the caller gets a task ID and the result is
+ready immediately. An unknown name fails before launch. Waiting never
+requests a turn from Pip.
 
 Self-mentions, unknown names, email addresses and handles in tool output
 do not request turns. Use a plain name or escape the at sign as `\@Pip` when referring to
@@ -159,6 +169,7 @@ replaying old mentions. Reconnect missing accounts through `/provider`.
 
 Type `/` at the start of a message and keep typing to filter the menu. Use
 ↑ and ↓ to select, Enter to choose, and Esc to close or go back.
+Choose `/skills` or press F2 to search installed skills and insert one into your draft.
 
 | Command | Action |
 | --- | --- |

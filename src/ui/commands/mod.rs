@@ -102,10 +102,9 @@ pub(super) fn skill_prefix(name: &str) -> char {
     if lookup(name).is_some() { '$' } else { '/' }
 }
 
-pub(super) struct Suggestion<'a> {
-    pub name: &'a str,
-    pub description: &'a str,
-    skill: bool,
+pub(super) struct Suggestion {
+    pub name: &'static str,
+    pub description: &'static str,
 }
 
 #[derive(Default)]
@@ -119,7 +118,7 @@ impl App {
         COMMANDS.iter().filter(|command| command.available(self))
     }
 
-    pub(super) fn suggestions(&self) -> Vec<Suggestion<'_>> {
+    pub(super) fn suggestions(&self) -> Vec<Suggestion> {
         if self.palette.dismissed || self.overlay.is_some() {
             return Vec::new();
         }
@@ -132,37 +131,30 @@ impl App {
                 .filter(|command| command.available(self))
                 .flat_map(|spec| spec.completions)
                 .filter(|(name, _)| name.starts_with(prefix))
-                .map(|(name, description)| Suggestion {
-                    name,
-                    description,
-                    skill: false,
-                })
+                .map(|(name, description)| Suggestion { name, description })
                 .collect();
         }
-        if prefix.contains('/') || lookup(prefix).is_some_and(|spec| spec.name != prefix) {
+        // Don't complete an exact alias or skill name to a longer command on Enter.
+        let exact_invocation = match lookup(prefix) {
+            Some(command) => command.name != prefix,
+            None => self
+                .controller
+                .env()
+                .instructions
+                .skills
+                .contains_key(prefix),
+        };
+        if prefix.contains('/') || exact_invocation {
             return Vec::new();
         }
-        let builtins = self
+        let mut suggestions: Vec<_> = self
             .commands()
             .filter(|s| s.name.starts_with(prefix))
             .map(|s| Suggestion {
                 name: s.name,
                 description: s.description,
-                skill: false,
-            });
-        let skills = self
-            .controller
-            .env()
-            .instructions
-            .skills
-            .values()
-            .filter(|s| s.visible && s.name.starts_with(prefix) && lookup(&s.name).is_none())
-            .map(|s| Suggestion {
-                name: &s.name,
-                description: &s.description,
-                skill: true,
-            });
-        let mut suggestions: Vec<_> = builtins.chain(skills).collect();
+            })
+            .collect();
         if let Some(index) = suggestions.iter().position(|s| s.name == prefix) {
             suggestions[..=index].rotate_right(1);
         }
@@ -187,7 +179,7 @@ impl App {
             KeyCode::Tab | KeyCode::Enter if key.modifiers == KeyModifiers::NONE => {
                 let item = &suggestions[self.palette.selected.min(count - 1)];
                 let command = format!("/{}", item.name);
-                if key.code == KeyCode::Tab || (item.skill && command != self.editor.text) {
+                if key.code == KeyCode::Tab {
                     self.editor.set(format!("{command} "));
                     self.palette = Palette::default();
                 } else {

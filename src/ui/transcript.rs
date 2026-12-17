@@ -22,7 +22,6 @@ pub struct Transcript {
     pub messages: Vec<Arc<Message>>,
     pub expanded: bool,
     pub scroll: usize,
-    pub page: usize,
     width: usize,
     members: usize,
     cached: usize,
@@ -109,7 +108,6 @@ impl Transcript {
             frame.render_widget(line, row);
         }
         self.last_height = height;
-        self.page = page;
         self.scroll = scroll;
     }
 

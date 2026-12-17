@@ -301,10 +301,11 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
         Selector::Name {
             draft,
             profile,
+            suggestions,
             value,
         } => {
             let empty = value.trim().is_empty();
-            let name = draft_name(app, value);
+            let name = draft_name(app, suggestions, value);
             lines.push(Line::from(vec![
                 "❯ @".fg(ACCENT),
                 fit_tail(&name, columns.saturating_sub(4))

@@ -32,7 +32,7 @@ pub fn definition() -> Tool {
             },
             "name": {
                 "type": "string",
-                "description": "Unique handle of 1–24 letters, digits, underscores or hyphens, starting with a letter or digit. Omit to assign a name."
+                "description": "Unique handle of 1–24 letters, digits, underscores or hyphens, starting with a letter or digit. Omit to pick an unused name at random."
             }
         }),
         &["model"],

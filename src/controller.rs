@@ -16,7 +16,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    agent::{Agent, Environment, Event, Trigger},
+    agent::{Agent, Environment, Event, Trigger, TurnEnd},
     config::Args,
     context::Invocation,
     group::ChatKind,
@@ -422,6 +422,11 @@ impl Controller {
                         self.record_cancellation(task);
                     }
                 }
+                Event::WaitForTurn { name, done } => {
+                    if let Some(group) = &mut self.group {
+                        group.wait_for_turn(name, done, &self.turns);
+                    }
+                }
                 Event::AddParticipant {
                     task_id,
                     inviter,
@@ -491,6 +496,9 @@ impl Controller {
         // its next turn. Other participants keep streaming independently.
         self.drain(updates);
         let turn = self.turns.remove(index);
+        if let (Some(group), Some(name)) = (&mut self.group, &turn.partial.participant) {
+            group.end_turn(name, TurnEnd::Finished);
+        }
         let error = match result {
             Ok(Ok(())) => return,
             Ok(Err(e)) => format!("{e:#}"),

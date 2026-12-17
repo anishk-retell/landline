@@ -55,7 +55,7 @@ pub async fn pick(
             return Ok(Choice::Quit);
         };
         error = None;
-        match event? {
+        match super::menu_event(event?) {
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Esc => return Ok(Choice::Quit),
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
