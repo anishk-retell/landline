@@ -1,8 +1,10 @@
 // Session orchestration lives here. The terminal is a consumer of updates,
 // never the source of a partial response or a persisted message.
+mod activity;
 mod background;
 mod group;
 
+pub use activity::ChildStatus;
 use background::Background;
 pub use group::Group;
 
@@ -82,6 +84,7 @@ pub struct Controller {
     events: UnboundedReceiver<Event>,
     turns: Vec<RunningTurn>,
     background: Background,
+    completed_children: Vec<activity::CompletedChild>,
     next_stream: u64,
     compaction: Option<CompactionMode>,
 }
@@ -111,6 +114,7 @@ impl Controller {
         let (models, selection) = Models::new(&env.config, args, &mut accounts, last_models)?;
         let (sender, events) = mpsc::unbounded_channel();
         let roster = (history.kind() == ChatKind::Group).then(|| history.participants().to_vec());
+        let completed_children = activity::CompletedChild::restore(history.all());
         let agent = Agent::new(env, selection, history, sender);
         let group = roster
             .map(|roster| Group::restore(&agent, roster, &accounts))
@@ -125,6 +129,7 @@ impl Controller {
             events,
             turns: Vec::new(),
             background: Background::default(),
+            completed_children,
             next_stream: 0,
             compaction: None,
         })
@@ -286,7 +291,10 @@ impl Controller {
     }
 
     pub fn active(&self) -> bool {
-        self.running() || self.background_count() > 0 || self.compaction.is_some()
+        self.running()
+            || self.background_count() > 0
+            || self.compaction.is_some()
+            || self.agents().any(|agent| agent.shells.busy())
     }
 
     pub fn submit(&mut self, input: &str) -> Result<Submission> {
@@ -310,13 +318,9 @@ impl Controller {
     fn start(&mut self, agent: Agent, skills: Vec<Invocation>, trigger: Option<Trigger>) {
         self.remember_model(&agent.selection);
         let partial = agent.assistant_message(String::new());
-        let providers = if agent.participant.is_some() {
-            ProviderId::all()
-                .filter(|&id| self.accounts.available_auth(id, false).is_some())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let providers = ProviderId::all()
+            .filter(|&id| self.accounts.available_auth(id, false).is_some())
+            .collect();
         let job = tokio::spawn(async move {
             for invocation in skills {
                 tools::explicit(&agent, invocation).await?;
@@ -381,32 +385,13 @@ impl Controller {
         Ok(outcome)
     }
 
-    fn stop_turns(&mut self) {
+    pub fn interrupt(&mut self) {
         for turn in &mut self.turns {
             turn.stopping = true;
             turn.job.abort();
         }
-        self.cancel_background();
-        for agent in self.agents() {
-            agent.take_background();
-        }
         if let Some(group) = &mut self.group {
-            group.cancel();
-        }
-    }
-
-    pub fn interrupt(&mut self) {
-        // A synchronous summary may be holding completed work even when no
-        // jobs are still running. Esc must clear those follow-ups too.
-        let stop_work = self.running() || self.background_count() > 0;
-        if stop_work || self.compaction == Some(CompactionMode::Sync) {
-            self.stop_turns();
-        }
-        if !stop_work || self.compaction == Some(CompactionMode::Sync) {
-            for agent in self.agents() {
-                agent.cancel_compaction();
-            }
-            self.compaction = None;
+            group.cancel_mentions(&self.turns);
         }
     }
 
@@ -414,9 +399,8 @@ impl Controller {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Launch { task, work } => {
-                    if RunningTurn::find_mut(&mut self.turns, &task.participant)
-                        .is_some_and(|turn| !turn.stopping)
-                    {
+                    // An acknowledged task outlives the response that launched it.
+                    if !self.events.is_closed() {
                         self.background.start(task, work);
                     } else {
                         self.record_cancellation(task);
@@ -426,6 +410,33 @@ impl Controller {
                     if let Some(group) = &mut self.group {
                         group.wait_for_turn(name, done, &self.turns);
                     }
+                }
+                Event::SpawnSubagent {
+                    id,
+                    provider,
+                    invitation,
+                    response,
+                } => {
+                    if !response.is_closed() {
+                        let _ = response.send(self.prepare_subagent(id, provider, invitation));
+                    }
+                }
+                Event::ChildControl {
+                    id,
+                    owner,
+                    request,
+                    response,
+                } => {
+                    if !response.is_closed() {
+                        let _ = response.send(self.control_child(id, owner, request));
+                    }
+                }
+                Event::ChildReport {
+                    id,
+                    processed,
+                    output,
+                } => {
+                    self.child_report(id, processed, output, updates);
                 }
                 Event::AddParticipant {
                     task_id,
@@ -470,7 +481,16 @@ impl Controller {
                         }
                         _ => {}
                     }
-                    updates.push(Update::Message(message));
+                    if message.in_transcript() {
+                        updates.push(Update::Message(message));
+                    } else if let Some(child) = activity::CompletedChild::from_message(&message)
+                        && self.background.child_idle(child.id).is_none()
+                    {
+                        // A report and a stop can arrive in the same event batch.
+                        self.completed_children
+                            .retain(|previous| previous.id != child.id);
+                        self.completed_children.push(child);
+                    }
                 }
                 Event::Activity { participant, text } => {
                     if let Some(turn) = RunningTurn::find_mut(&mut self.turns, &participant) {
@@ -539,7 +559,9 @@ impl Controller {
     }
 
     pub async fn close(&mut self) {
-        self.stop_turns();
+        self.events.close();
+        self.interrupt();
+        self.cancel_background();
         self.background.shutdown().await;
         while !self.turns.is_empty() {
             self.finish(0, &mut Vec::new()).await;

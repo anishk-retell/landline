@@ -57,9 +57,9 @@ impl RolePicker {
         self.profiles.insert(index, profile);
         self.selected = index + 1;
         app.status = if app.controller.group().is_some() {
-            "Role created    /add_participant to use it    Esc back"
+            "Role created    /add_participant to use it    Ctrl+G back"
         } else {
-            "Role created    /model to select    Esc back"
+            "Role created    /model to select    Ctrl+G back"
         }
         .into();
         self.page = Page::View { role, scroll: 0 };

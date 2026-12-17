@@ -173,7 +173,9 @@ impl App {
             return false;
         }
         match key.code {
-            KeyCode::Esc => self.palette.dismissed = true,
+            KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.palette.dismissed = true
+            }
             KeyCode::Up => self.palette.selected = (self.palette.selected + count - 1) % count,
             KeyCode::Down => self.palette.selected = (self.palette.selected + 1) % count,
             KeyCode::Tab | KeyCode::Enter if key.modifiers == KeyModifiers::NONE => {

@@ -80,7 +80,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
     let mut lines = Vec::new();
     let mut index = 0;
     let mut scroll = None;
-    let mut help = "↑↓ select    Enter choose    Esc back";
+    let mut help = "↑↓ select    Enter choose    Ctrl+G back";
     let title = match selector {
         Selector::Providers { choices, selected } => {
             index = *selected;
@@ -101,7 +101,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 ));
             }
             if choices[index].1 == Auth::Subscription {
-                help = "Enter connect    L sign in again    Esc back";
+                help = "Enter connect    L sign in again    Ctrl+G back";
             }
             "Connect a provider · ✓ connected".to_owned()
         }
@@ -116,7 +116,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
             };
             lines.push(Line::from(text).fg(ACCENT));
             lines.push(Line::from("New keys stay in memory for this run only.").fg(MUTED));
-            help = "Enter verify key    Ctrl+U clear    Esc back";
+            help = "Enter verify key    Ctrl+U clear    Ctrl+G back";
             format!("{} API key", provider.name())
         }
         Selector::Models { choices, selected } => {
@@ -176,7 +176,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 })
                 .fg(ACCENT),
             );
-            help = "Enter choose effort    Ctrl+U clear    Esc back";
+            help = "Enter choose effort    Ctrl+U clear    Ctrl+G back";
             format!("{} · Custom model", provider.name())
         }
         Selector::Effort(ModelDraft {
@@ -209,9 +209,9 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 ));
             }
             help = if accounts.can_change_auth(*provider, model) {
-                "↑↓ effort    ←→ connection    Enter confirm effort    Esc back"
+                "↑↓ effort    ←→ connection    Enter confirm effort    Ctrl+G back"
             } else {
-                "↑↓ select    Enter confirm effort    Esc back"
+                "↑↓ select    Enter confirm effort    Ctrl+G back"
             };
             if columns < 50 {
                 format!("Effort · {}", auth.label())
@@ -238,9 +238,9 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                         !group && active.is_none(),
                     ));
                     help = if group {
-                        "↑↓ select    Enter choose name    Esc back to effort"
+                        "↑↓ select    Enter choose name    Ctrl+G back to effort"
                     } else {
-                        "↑↓ select    Enter apply    Esc back to effort"
+                        "↑↓ select    Enter apply    Ctrl+G back to effort"
                     };
                     format!(
                         "Role · {} · {} · {} · {}",
@@ -252,9 +252,9 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 } else {
                     lines.push(row(columns, 22, "+ Create role…", "", index == 0, false));
                     help = if group {
-                        "Enter open    N create    Esc close"
+                        "Enter open    N create    Ctrl+G close"
                     } else {
-                        "Enter open    N create    /model assigns a role    Esc close"
+                        "Enter open    N create    /model assigns a role    Ctrl+G close"
                     };
                     "Roles".to_owned()
                 };
@@ -281,7 +281,7 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                     "▏".fg(ACCENT),
                 ]));
                 lines.push(Line::from("Edit SOUL.md directly to customize this role.").fg(MUTED));
-                help = "Enter create    Ctrl+U clear    Esc back";
+                help = "Enter create    Ctrl+U clear    Ctrl+G back";
                 "New role".to_owned()
             }
             Page::View {
@@ -291,9 +291,9 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 scroll = Some(*offset);
                 lines = preview_lines(app, role);
                 help = if group {
-                    "↑↓ scroll    Edit the file directly    Esc back"
+                    "↑↓ scroll    Edit the file directly    Ctrl+G back"
                 } else {
-                    "↑↓ scroll    Edit the file directly    /model to select    Esc back"
+                    "↑↓ scroll    Edit the file directly    /model to select    Ctrl+G back"
                 };
                 format!("{} · SOUL.md", role.profile.name)
             }
@@ -351,9 +351,9 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
                 .fg(TEXT),
             ]));
             help = if columns < 54 {
-                "Enter add    Esc back"
+                "Enter add    Ctrl+G back"
             } else {
-                "Enter add participant    Ctrl+U reset name    Esc back"
+                "Enter add participant    Ctrl+U reset name    Ctrl+G back"
             };
             if columns < 34 {
                 "Name and review"
@@ -395,9 +395,9 @@ pub(in crate::ui) fn draw(frame: &mut Frame, area: Rect, app: &App, selector: &S
         Line::from(fit(&app.status, columns)).fg(GOLD)
     } else if help.width() > columns {
         Line::from(if columns < 22 {
-            "Enter   Esc"
+            "Enter   Ctrl+G"
         } else {
-            "Enter choose  Esc back"
+            "Enter choose  Ctrl+G back"
         })
         .fg(MUTED)
     } else {

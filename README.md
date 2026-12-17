@@ -49,11 +49,15 @@ Landline's tools over a private local MCP connection.
 | Mouse wheel or trackpad | Scroll the transcript without changing the draft |
 | ↑ / ↓ | Move between draft lines or recall prompts |
 | Ctrl+T | Toggle full tool arguments and results |
-| F1 | Open help. Scroll with ↑ / ↓ or PgUp / PgDn and close with Esc. |
+| F1 | Open help. Scroll with ↑ / ↓ or PgUp / PgDn and close with F1 or Ctrl+G. |
 | F2 | Search skills |
 | F3 · `@` in a group | View members or invite an agent · complete a mention |
+| F4 | Focus the agents sidebar · open it on narrow terminals |
 | `/` · Tab | Browse commands · complete the highlighted item |
-| Esc · Ctrl+D | Stop turns and background tools · quit |
+| Click a subagent · Esc | Open its read-only chat · return to the main chat |
+| Ctrl+G | Close a menu or go back |
+| Ctrl+C | Stop the current response |
+| Ctrl+D | Quit Landline |
 
 If your terminal sends Shift+Enter as plain Enter, use Alt+Enter for a newline.
 
@@ -89,9 +93,52 @@ control always runs immediately.
 
 You can send a new message while only background work is running. In a solo
 chat, follow-ups use the model and role selected when the follow-up starts.
-Esc stops active turns and background jobs and clears pending follow-ups.
-It cannot undo side effects such as file writes. Quitting stops the jobs.
+Ctrl+C stops the response. Running shell commands, background jobs and their
+pending follow-ups continue. There is no shortcut to cancel them.
+Quitting stops the jobs.
 Resuming restores the transcript without restarting jobs or replaying follow-ups.
+
+### Private subagents
+
+In solo and group chats, an agent can use `spawn_subagent` to delegate an
+assignment. The tool takes the same model, provider, reasoning effort, role
+and name options as `add_participant`, plus a required `prompt`. For example,
+
+```json
+{"model":"gpt-5.4","reasoning_effort":"high","name":"Nova","prompt":"Review the current diff for data loss risks. Do not edit files."}
+```
+
+The subagent starts immediately as a background task. It gets the project
+instructions, its chosen role and the assignment. It has fresh context,
+separate shells and its own tools. It shares files and the session workspace.
+It cannot spawn another agent, join the group or trigger mentions.
+
+The parent gets a private follow-up when the subagent finishes an assignment.
+The subagent then waits for more messages with its context and shells intact.
+Each live subagent holds one of the parent’s 64 background slots, even while
+idle. Only the parent can use the task ID from `spawn_subagent` to manage it.
+
+| Tool | Arguments | Behavior |
+| --- | --- | --- |
+| `send_subagent` | `task_id`, `message` | Wake an idle child or queue a turn after its current response. Messages are handled in order. |
+| `read_subagent` | `task_id`, optional `cursor` | Return status, committed replies and `next_cursor` immediately. Pass that cursor next time to skip earlier replies. Reading preserves automatic follow-ups. |
+| `kill_subagent` | `task_id` | Stop the child, its shells and its background work. Discard queued messages. Completed side effects remain. |
+
+The main transcript shows the spawn call. Click a subagent in the **Agents**
+sidebar to read the original assignment, later messages and committed replies.
+Scroll with the wheel, ↑ / ↓ or PgUp / PgDn. The view is read-only. Press
+**Esc** to return to the main chat with your draft and scroll position intact.
+Esc has no other action. The session journal saves these messages for
+resumption. Child tool calls and their results stay out of both views and
+the journal. Resuming never restarts a subagent.
+
+The **Agents** sidebar lists each agent’s open shells, pending async tools
+and subagents. A filled dot indicates activity. An open circle marks an idle
+subagent. A saved conversation shows ✓ on success, × on failure and – on
+cancellation. Click an agent name to collapse or expand
+its list. Scroll over the sidebar to browse it independently of chat.
+Press **F4** to focus the list, ↑ or ↓ to select an agent, Enter to toggle
+it and F4 to return to the draft. PgUp and PgDn scroll long lists.
 
 ### Group chats
 
@@ -118,7 +165,7 @@ waits for a fresh @mention before taking a turn.
 
 Press **F3** to see the roster. Enter inserts the selected name into the
 draft and **A** invites another agent. Typing **@** anywhere in a message
-opens the mention menu. Use ↑ and ↓ to choose, Tab to complete, or Esc to
+opens the mention menu. Use ↑ and ↓ to choose, Tab to complete, or Ctrl+G to
 close. Enter on an exact handle at the end of the draft sends the message.
 In the middle of a draft it completes the name and keeps you in the editor.
 The composer shows who will reply, or **Post only** when nobody will.
@@ -148,8 +195,8 @@ do not request turns. Use a plain name or escape the at sign as `\@Pip` when ref
 someone without inviting a reply.
 
 You can keep posting while agents work. F3 shows each agent's activity and
-queued requests. Close any open menu, then press Esc to stop all active
-turns and clear pending requests.
+queued requests. Press Ctrl+C to stop active responses and clear queued
+mentions. Background work and its follow-ups continue.
 
 The saved history includes everyone's completed messages and tool results
 in arrival order. In compact view, agents working at the same time each have
@@ -168,7 +215,7 @@ replaying old mentions. Reconnect missing accounts through `/provider`.
 ### Slash commands
 
 Type `/` at the start of a message and keep typing to filter the menu. Use
-↑ and ↓ to select, Enter to choose, and Esc to close or go back.
+↑ and ↓ to select, Enter to choose, and Ctrl+G to close or go back.
 Choose `/skills` or press F2 to search installed skills and insert one into your draft.
 
 | Command | Action |
@@ -178,7 +225,7 @@ Choose `/skills` or press F2 to search installed skills and insert one into your
 | `/add_participant` | In a group chat, choose an agent's model, effort, optional role and name. |
 | `/role` | Browse roles, preview their instructions or create a role by name. |
 | `/rename <name>` | Set the session title shown in the resume picker. A name is required and can contain spaces. |
-| `/compact` or `/compact sync` | Summarize the conversation and wait before sending another message. You can still draft a message or press Esc to cancel. |
+| `/compact` or `/compact sync` | Summarize the conversation and wait before sending another message. You can still draft a message. |
 | `/compact async` | Summarize in the background while you continue chatting. Messages added during compaction are kept. |
 | `/context` · `/skills` | List instruction files or browse installed skills. |
 | `/help` · `/quit` | Show shortcuts or exit Landline. |
@@ -192,7 +239,7 @@ Subscription credentials are managed by the provider CLI.
 The model picker labels each entry with its provider and connection method.
 Use **Other model…** under the appropriate provider for a custom ID. If both
 sign-in methods are available, press ← or → on the reasoning effort screen
-to choose between them. Esc goes back without applying the selection.
+to choose between them. Ctrl+G goes back without applying the selection.
 
 For example, `/provider claude subscription` connects Claude while keeping
 your current model. Use `/model claude-sonnet-5-5 high` to switch to Claude
@@ -227,7 +274,7 @@ Names that map to the same directory cannot overwrite an existing role.
 
 Creating or viewing a role leaves the active conversation unchanged. To use
 one, open `/model`, choose a model and effort, then select a role or **No role**.
-Esc goes back without applying changes. If no roles exist, confirming effort
+Ctrl+G goes back without applying changes. If no roles exist, confirming effort
 finishes the selection. Direct commands like `/model gpt-5.4 high` keep the
 current role.
 

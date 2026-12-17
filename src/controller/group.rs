@@ -8,10 +8,10 @@ use tokio::sync::oneshot;
 
 use super::{Controller, RunningTurn};
 use crate::{
-    agent::{Agent, Trigger, TurnEnd},
+    agent::{Agent, Subagent, Trigger, TurnEnd},
     context::Invocation,
-    group::{Invitation, NameSuggestions, Participant, recipients},
-    providers::{Accounts, Auth, Effort, Models, Selection},
+    group::{Invitation, NameSuggestions, Participant, recipients, validate_name},
+    providers::{Accounts, Auth, Effort, Models, ProviderId, Selection},
     roles::{self, Profile},
     session::Message,
 };
@@ -57,14 +57,59 @@ impl Controller {
         );
         let group = self
             .group
-            .as_mut()
+            .as_ref()
             .context("Only available in group chats")?;
         let agent = group.agents.get(inviter).context("Unknown participant")?;
+        let (selection, role) = self.resolve_invitation(agent.selection.provider, &invitation)?;
+        let name = NameSuggestions::new().resolve(group.roster(), invitation.name.as_deref());
+        self.group
+            .as_mut()
+            .unwrap()
+            .add(&self.agent, name, selection, role.as_deref())
+    }
+
+    pub(super) fn prepare_subagent(
+        &mut self,
+        id: uuid::Uuid,
+        provider: ProviderId,
+        invitation: Invitation,
+    ) -> Result<Subagent> {
+        let (selection, role) = self.resolve_invitation(provider, &invitation)?;
+        let inbox = self.background.take_inbox(id)?;
+        let tasks = &mut self.background.tasks;
+        let mut roster = self
+            .group
+            .as_ref()
+            .map(|g| g.roster.clone())
+            .unwrap_or_default();
+        roster.extend(tasks.values().filter_map(|task| task.subagent.clone()));
+        let name = NameSuggestions::new().resolve(&roster, invitation.name.as_deref());
+        validate_name(&name, &roster)?;
+        let task = tasks
+            .values_mut()
+            .find(|task| task.id == id)
+            .context("Subagent cancelled")?;
+        let child = Subagent::new(
+            &self.agent,
+            &name,
+            selection.clone(),
+            role.as_deref(),
+            inbox,
+        )?;
+        task.subagent = Some(Participant::new(name, &selection, child.profile().cloned()));
+        Ok(child)
+    }
+
+    fn resolve_invitation(
+        &self,
+        provider: ProviderId,
+        invitation: &Invitation,
+    ) -> Result<(Selection, Option<String>)> {
         let model = invitation.model.trim();
         ensure!(!model.is_empty(), "Specify a model ID or default");
         let selection = self.models.prepare_named(
             &self.accounts,
-            agent.selection.provider,
+            provider,
             invitation.provider,
             model,
             invitation.reasoning_effort.unwrap_or(Effort::Default),
@@ -74,8 +119,7 @@ impl Controller {
             .as_deref()
             .map(roles::normalize)
             .transpose()?;
-        let name = NameSuggestions::new().resolve(group.roster(), invitation.name.as_deref());
-        group.add(&self.agent, name, selection, role.as_deref())
+        Ok((selection, role))
     }
 }
 
@@ -112,10 +156,6 @@ impl Group {
         &self.roster
     }
 
-    pub fn background_count(&self, name: &str) -> usize {
-        self.agents[name].background_count()
-    }
-
     pub fn pending(&self) -> impl ExactSizeIterator<Item = &str> {
         self.queue
             .iter()
@@ -147,7 +187,7 @@ impl Group {
     }
 
     pub(super) fn agents(&self) -> impl Iterator<Item = &Agent> {
-        self.agents.values()
+        self.roster.iter().map(|p| &self.agents[&p.name])
     }
 
     pub(super) fn refresh_keys(&mut self, accounts: &Accounts) {
@@ -246,9 +286,22 @@ impl Group {
         Some(ready)
     }
 
-    pub(super) fn cancel(&mut self) {
-        self.queue.clear();
-        self.waiters.clear();
+    pub(super) fn cancel_mentions(&mut self, turns: &[RunningTurn]) {
+        // Completed jobs still get their follow-up. Release waits for mentions
+        // that will no longer start, leaving actual running turns to finish.
+        self.queue.retain(|request| request.mention.is_none());
+        let skipped = self
+            .waiters
+            .keys()
+            .filter(|name| {
+                !turns.iter().any(|turn| turn.is_for(name))
+                    && !self.pending().any(|target| target == *name)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for name in skipped {
+            self.end_turn(&name, TurnEnd::CouldNotStart);
+        }
     }
 }
 

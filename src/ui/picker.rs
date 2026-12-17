@@ -54,10 +54,13 @@ pub async fn pick(
         let Some(event) = events.next().await else {
             return Ok(Choice::Quit);
         };
+        let event = event?;
+        if matches!(&event, Event::Key(key) if key.code == KeyCode::Esc) {
+            continue;
+        }
         error = None;
-        match super::menu_event(event?) {
+        match super::menu_event(event) {
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                KeyCode::Esc => return Ok(Choice::Quit),
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     return Ok(Choice::Quit);
                 }
@@ -211,7 +214,7 @@ fn draw(
                     has_matches.then_some(("Enter", "resume")),
                     Some(("Ctrl+N", "new")),
                     has_matches.then_some(("↑↓", "select")),
-                    Some(("Esc", "quit")),
+                    Some(("Ctrl+D", "quit")),
                 ]
                 .into_iter()
                 .flatten(),

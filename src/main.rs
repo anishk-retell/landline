@@ -111,7 +111,12 @@ async fn start(args: Args) -> Result<()> {
         instructions,
         http,
     };
-    let previous = history.all().to_vec();
+    let previous = history
+        .all()
+        .iter()
+        .filter(|m| m.in_transcript())
+        .cloned()
+        .collect();
     let controller = Controller::new(env, history, &args)?;
     ui::run(&mut terminal, &mut events, controller, previous).await
 }

@@ -1,8 +1,10 @@
+mod child_chat;
 mod commands;
 mod editor;
 mod group;
 mod picker;
 mod selectors;
+mod sidebar;
 mod signin;
 mod theme;
 mod transcript;
@@ -101,6 +103,8 @@ fn matching_skills<'a>(instructions: &'a Instructions, search: &str) -> Vec<&'a 
 struct App {
     controller: Controller,
     transcript: Transcript,
+    sidebar: sidebar::Sidebar,
+    child_chat: Option<child_chat::ChildChat>,
     editor: Editor,
     viewport: Rect,
     overlay: Option<Overlay>,
@@ -127,6 +131,8 @@ impl App {
             controller,
             editor,
             transcript,
+            sidebar: sidebar::Sidebar::default(),
+            child_chat: None,
             viewport: Rect::default(),
             overlay: None,
             palette: Palette::default(),
@@ -189,14 +195,27 @@ impl App {
         if ctrl && key.code == Char('d') {
             return Ok(true);
         }
+        if key.code == Esc {
+            self.child_chat = None;
+            return Ok(false);
+        }
+        if let Some(chat) = &mut self.child_chat {
+            chat.key(key.code, self.viewport.height);
+            return Ok(false);
+        }
         self.status.clear();
         self.send_blocked = false;
+        if ctrl && key.code == Char('c') && self.controller.running() {
+            self.controller.interrupt();
+            return Ok(false);
+        }
         if let Some(overlay) = self.overlay.take() {
             match (key.code, overlay) {
                 (Char('c'), _) if ctrl => {}
                 (_, Overlay::Selector(selector)) => selector.key(self, key)?,
                 (_, Overlay::Members { selected }) => self.members_key(selected, key),
-                (Esc | F(1), _) => {}
+                (Char('g'), _) if ctrl => {}
+                (F(1), _) => {}
                 (code, Overlay::Help(offset)) => {
                     let page = self.viewport.height.saturating_sub(4).max(1) as usize;
                     let offset = match code {
@@ -242,30 +261,15 @@ impl App {
             }
             return Ok(false);
         }
-        if self.mention_key(key) || self.palette_key(key) {
+        if self.sidebar.key(key.code) || self.mention_key(key) || self.palette_key(key) {
             return Ok(false);
         }
         match key.code {
-            Char('c') | Esc if self.controller.active() && (ctrl || key.code == Esc) => {
-                let group_turn = self.controller.group().is_some() && self.controller.running();
-                let background = self.controller.background_count();
-                self.controller.interrupt();
-                if group_turn {
-                    self.status = "Stopped the group and cleared pending turns".into();
-                } else if background > 0 {
-                    self.status = "Stopped background work".into();
-                } else if !self.controller.active() {
-                    self.status = "Summary cancelled".into();
-                }
-            }
-            Char('c') if ctrl => {
-                if self.editor.text.is_empty() {
-                    return Ok(true);
-                }
+            Char('c') if ctrl && !self.controller.active() => {
                 self.editor.take();
                 self.palette = Palette::default();
             }
-            Esc => self.transcript.scroll = 0,
+            Char('c' | 'g') if ctrl => {}
             Char('t') if ctrl => self.transcript.toggle(),
             F(1) => self.overlay = Some(Overlay::Help(0)),
             F(2) => self.overlay = Some(Overlay::skills()),
@@ -316,9 +320,17 @@ pub async fn run(
             event = events.next() => {
                 let Some(event) = event else { break };
                 let event = event?;
-                let event = if app.overlay.is_some() { menu_event(event) } else { event };
+                let event = if app.overlay.is_some() || app.child_chat.is_some() { menu_event(event) } else { event };
                 match event {
-                    Event::Mouse(mouse) if app.overlay.is_none() => {
+                    Event::Mouse(mouse) if app.overlay.is_none() && app.child_chat.is_none() => {
+                        match app.sidebar.mouse(mouse) {
+                            sidebar::Click::Sidebar => continue,
+                            sidebar::Click::Child(id, name) => {
+                                app.child_chat = child_chat::ChildChat::open(id, name, &app.transcript.messages);
+                                continue;
+                            }
+                            sidebar::Click::Chat => {}
+                        }
                         let scroll = &mut app.transcript.scroll;
                         match mouse.kind {
                             MouseEventKind::ScrollUp => *scroll = scroll.saturating_add(3),
@@ -331,9 +343,10 @@ pub async fn run(
                         Ok(false) => {}
                         Err(error) => app.transcript.note(format!("{error:#}")),
                     },
-                    Event::Paste(text) => match &mut app.overlay {
+                    Event::Paste(text) if app.child_chat.is_none() => match &mut app.overlay {
                         Some(Overlay::Selector(selector)) => selector.paste(text),
                         None => {
+                            app.sidebar.focused = false;
                             app.palette = Palette::default();
                             app.editor.insert(&text);
                         }

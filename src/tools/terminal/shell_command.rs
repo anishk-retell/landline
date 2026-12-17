@@ -36,14 +36,19 @@ pub fn definition() -> Tool {
 pub async fn run(agent: &Agent, args: &Value) -> Result<String> {
     let id = string(args, "shell_id")?;
     let command = string(args, "command")?;
-    // Removing it while busy also makes cancellation drop the process group.
     let mut shell = agent
         .shells
         .0
         .lock()
         .unwrap()
-        .remove(id)
+        .get_mut(id)
+        .and_then(Option::take)
         .context("Shell is busy or no longer exists. Start a new one if needed.")?;
+    let mut reservation = super::Reservation {
+        shells: &agent.shells,
+        id,
+        returned: None,
+    };
     let config = &agent.env.config;
     let output = shell
         .execute(
@@ -52,7 +57,8 @@ pub async fn run(agent: &Agent, args: &Value) -> Result<String> {
             config.command_timeout_seconds,
         )
         .await?;
-    agent.shells.0.lock().unwrap().insert(id.to_owned(), shell);
+    reservation.returned = Some(shell);
+    drop(reservation);
     let result = format!("Exit code: {}\n{}", output.code, output.text);
     anyhow::ensure!(output.code == 0, "{result}");
     Ok(result)

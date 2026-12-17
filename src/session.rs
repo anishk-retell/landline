@@ -127,12 +127,28 @@ fn group_title(reader: impl BufRead) -> Option<String> {
     None
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct BackgroundTask {
     pub id: Uuid,
     pub participant: Option<String>,
     pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<Participant>,
     pub detail: String,
+}
+
+impl BackgroundTask {
+    pub fn result(self, result: Result<String>) -> Message {
+        let (output, status) = match result {
+            Ok(output) => (output, BackgroundStatus::Completed),
+            Err(error) => (format!("{error:#}"), BackgroundStatus::Failed),
+        };
+        Message::Background {
+            task: self,
+            output,
+            status,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -142,7 +158,7 @@ pub enum BackgroundStatus {
     Cancelled,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Call {
     pub id: String,
     #[serde(deserialize_with = "read_tool_name")]
@@ -212,6 +228,17 @@ pub enum Message {
 }
 
 impl Message {
+    pub fn in_transcript(&self) -> bool {
+        match self {
+            Self::Background { task, .. } => task.tool != crate::tools::SPAWN_SUBAGENT,
+            Self::Tool { call, .. } => !matches!(
+                call.name.as_str(),
+                crate::tools::READ_SUBAGENT | crate::tools::SEND_SUBAGENT
+            ),
+            _ => true,
+        }
+    }
+
     fn is_background_result(&self) -> bool {
         matches!(self, Self::Background { status, .. } if *status != BackgroundStatus::Cancelled)
     }
@@ -238,6 +265,13 @@ impl Message {
 #[derive(Serialize, Deserialize)]
 enum Record {
     Message(Message),
+    // Display only. Neither model snapshots nor summary offsets include these.
+    SubagentReply {
+        id: Uuid,
+        #[serde(default)]
+        parent: bool,
+        reply: AssistantMessage,
+    },
     Summary {
         through: usize,
         text: String,
@@ -257,14 +291,45 @@ pub struct Snapshot {
 }
 
 struct Journal {
-    path: PathBuf,
+    path: Option<PathBuf>,
     header: Header,
     file: Option<File>,
 }
 
 impl Journal {
     fn write(&mut self, record: &Record) -> Result<()> {
-        let mut data = serde_json::to_vec(record)?;
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        // Keep one journal position per message for summary boundaries.
+        // The viewer stores individual replies separately from the model report.
+        let mut data = match record {
+            Record::Message(message @ Message::Background { task, status, .. })
+                if !message.in_transcript() =>
+            {
+                serde_json::to_vec(&Record::Message(Message::Background {
+                    task: task.clone(),
+                    status: *status,
+                    output: crate::prompts::PRIVATE_REPORT_EXPIRED.into(),
+                }))?
+            }
+            Record::Message(Message::Tool {
+                participant,
+                call,
+                task_id,
+                failed,
+                ..
+            }) if call.name == crate::tools::READ_SUBAGENT && !failed => {
+                serde_json::to_vec(&Record::Message(Message::Tool {
+                    participant: participant.clone(),
+                    call: call.clone(),
+                    task_id: *task_id,
+                    output: crate::prompts::PRIVATE_REPORT_EXPIRED.into(),
+                    failed: false,
+                }))?
+            }
+            _ => serde_json::to_vec(record)?,
+        };
         data.push(b'\n');
         if self.file.is_none() {
             if let Record::Message(Message::User(text)) = record {
@@ -272,7 +337,7 @@ impl Journal {
             } else if let Record::Participant(person) = record {
                 self.header.title = format!("With @{}", person.name);
             }
-            let mut file = new_file(&self.path)?;
+            let mut file = new_file(path)?;
             file.try_lock()?;
             serde_json::to_writer(&file, &self.header)?;
             file.write_all(b"\n")?;
@@ -290,10 +355,16 @@ impl Journal {
     }
 }
 
+struct ChildMessage {
+    parent: bool,
+    message: Arc<Message>,
+}
+
 pub struct History {
     journal: Journal,
     messages: Vec<Arc<Message>>,
     participants: Vec<Participant>,
+    child_messages: HashMap<Uuid, Vec<ChildMessage>>,
     // Summary boundaries are indices into the complete journal. Each reader
     // counts only visible bytes and has its own private summary.
     windows: HashMap<Option<String>, Window>,
@@ -312,7 +383,7 @@ struct Window {
 impl History {
     pub fn new(root: &Path, id: Uuid, cwd: PathBuf, kind: ChatKind) -> Self {
         Self::with_header(
-            path(root, id),
+            Some(path(root, id)),
             Header {
                 id,
                 cwd,
@@ -324,7 +395,22 @@ impl History {
         )
     }
 
-    fn with_header(path: PathBuf, header: Header) -> Self {
+    // Private tool calls and summaries never enter the session file.
+    pub fn private(id: Uuid, cwd: PathBuf) -> Self {
+        Self::with_header(
+            None,
+            Header {
+                id,
+                cwd,
+                kind: ChatKind::Normal,
+                title: String::new(),
+                custom_title: false,
+                role: None,
+            },
+        )
+    }
+
+    fn with_header(path: Option<PathBuf>, header: Header) -> Self {
         let mut windows = HashMap::new();
         if header.kind == ChatKind::Normal {
             windows.insert(None, Window::default());
@@ -337,6 +423,7 @@ impl History {
             },
             messages: Vec::new(),
             participants: Vec::new(),
+            child_messages: HashMap::new(),
             windows,
         }
     }
@@ -358,7 +445,7 @@ impl History {
             "Directory is unavailable: {}",
             header.cwd.display()
         );
-        let mut history = Self::with_header(path, header);
+        let mut history = Self::with_header(Some(path), header);
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -376,6 +463,9 @@ impl History {
                 Record::Message(message) => {
                     history.check_author(&message)?;
                     history.messages.push(Arc::new(message));
+                }
+                Record::SubagentReply { id, parent, reply } => {
+                    history.push_child_message(id, parent, reply)
                 }
                 Record::Role(role) => history.journal.header.role = role,
                 Record::Participant(person) => {
@@ -408,6 +498,10 @@ impl History {
 
     pub fn rename(&mut self, name: &str) -> Result<()> {
         let journal = &mut self.journal;
+        let path = journal
+            .path
+            .as_ref()
+            .context("Private history has no session file")?;
         let header = Header {
             title: name.to_owned(),
             custom_title: true,
@@ -415,17 +509,17 @@ impl History {
         };
         // The picker reads only the header for named sessions. Lock the replacement
         // before publishing it and leave the original append cursor untouched.
-        let mut pending = NamedTempFile::new_in(journal.path.parent().unwrap())?;
+        let mut pending = NamedTempFile::new_in(path.parent().unwrap())?;
         pending.as_file().try_lock()?;
         serde_json::to_writer(&mut pending, &header)?;
         pending.write_all(b"\n")?;
         let file = if journal.file.is_some() {
-            let mut original = BufReader::new(File::open(&journal.path)?);
+            let mut original = BufReader::new(File::open(path)?);
             original.skip_until(b'\n')?;
             std::io::copy(&mut original, &mut pending)?;
-            pending.persist(&journal.path)?
+            pending.persist(path)?
         } else {
-            pending.persist_noclobber(&journal.path)?
+            pending.persist_noclobber(path)?
         };
         journal.file = Some(file);
         journal.header = header;
@@ -496,6 +590,51 @@ impl History {
         }
         self.journal.header.role = role;
         Ok(())
+    }
+
+    pub fn save_child_message(
+        &mut self,
+        id: Uuid,
+        parent: bool,
+        reply: AssistantMessage,
+    ) -> Result<()> {
+        let record = Record::SubagentReply { id, parent, reply };
+        self.journal.write(&record)?;
+        if let Record::SubagentReply { reply, .. } = record {
+            self.push_child_message(id, parent, reply);
+        }
+        Ok(())
+    }
+
+    fn push_child_message(&mut self, id: Uuid, parent: bool, reply: AssistantMessage) {
+        self.child_messages
+            .entry(id)
+            .or_default()
+            .push(ChildMessage {
+                parent,
+                message: Arc::new(Message::Assistant(reply)),
+            });
+    }
+
+    pub fn child_messages(&self, id: Uuid, from: usize) -> Vec<Arc<Message>> {
+        self.child_messages
+            .get(&id)
+            .and_then(|chat| chat.get(from..))
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| entry.message.clone())
+            .collect()
+    }
+
+    pub fn child_replies(&self, id: Uuid) -> impl Iterator<Item = &str> {
+        self.child_messages
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| match entry.message.as_ref() {
+                Message::Assistant(reply) if !entry.parent => Some(reply.text.as_str()),
+                _ => None,
+            })
     }
 
     pub fn take_background(&mut self, viewer: &Option<String>) -> Vec<Arc<Message>> {

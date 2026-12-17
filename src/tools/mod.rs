@@ -25,10 +25,18 @@ mod get_global_workspace;
 mod get_role_workspace;
 #[path = "get_session_workspace/lib.rs"]
 mod get_session_workspace;
+#[path = "kill_subagent/lib.rs"]
+mod kill_subagent;
 #[path = "load_skill/lib.rs"]
 mod load_skill;
 #[path = "read_file/lib.rs"]
 mod read_file;
+#[path = "read_subagent/lib.rs"]
+mod read_subagent;
+#[path = "send_subagent/lib.rs"]
+mod send_subagent;
+#[path = "spawn_subagent/lib.rs"]
+mod spawn_subagent;
 #[path = "terminal/lib.rs"]
 mod terminal;
 #[path = "wait_for_agent/lib.rs"]
@@ -36,6 +44,9 @@ mod wait_for_agent;
 #[path = "write_file/lib.rs"]
 mod write_file;
 
+pub use read_subagent::NAME as READ_SUBAGENT;
+pub use send_subagent::NAME as SEND_SUBAGENT;
+pub use spawn_subagent::NAME as SPAWN_SUBAGENT;
 pub use terminal::{Shells, shell_command::NAME as SHELL_COMMAND};
 
 #[derive(Clone, Copy)]
@@ -50,9 +61,16 @@ type BackgroundWork = BoxFuture<'static, Result<String>>;
 
 enum Action {
     Run(Handler),
-    // Validate and subscribe before returning a task ID. Only the wait runs later.
+    Immediate(Handler),
+    // Prepare before acknowledging the task. The work always runs in the background.
     Background(fn(&Agent, &Value) -> Result<BackgroundWork>),
     Finish(fn() -> Turn),
+}
+
+enum Scope {
+    All,
+    Group,
+    TopLevel,
 }
 
 pub struct Tool {
@@ -60,7 +78,7 @@ pub struct Tool {
     pub description: &'static str,
     pub schema: Value,
     action: Action,
-    group_only: bool,
+    scope: Scope,
     describe: fn(&Call, Option<&str>) -> String,
 }
 
@@ -88,13 +106,18 @@ impl Tool {
             description,
             schema,
             action,
-            group_only: false,
+            scope: Scope::All,
             describe: default_detail,
         }
     }
 
     fn group_only(mut self) -> Self {
-        self.group_only = true;
+        self.scope = Scope::Group;
+        self
+    }
+
+    fn top_level(mut self) -> Self {
+        self.scope = Scope::TopLevel;
         self
     }
 
@@ -115,6 +138,10 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         get_global_workspace::definition(),
         load_skill::definition(),
         add_participant::definition(),
+        spawn_subagent::definition(),
+        send_subagent::definition(),
+        read_subagent::definition(),
+        kill_subagent::definition(),
         wait_for_agent::definition(),
         decline_to_respond::definition(),
     ]
@@ -123,10 +150,11 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
 // Discovery and execution use the same scope, including calls made directly
 // by a provider without a preceding tools/list request.
 pub fn definitions(agent: &Agent) -> impl Iterator<Item = &'static Tool> {
-    let in_group = agent.participant.is_some();
-    TOOLS
-        .iter()
-        .filter(move |tool| in_group || !tool.group_only)
+    TOOLS.iter().filter(move |tool| match tool.scope {
+        Scope::All => true,
+        Scope::Group => agent.participant.is_some(),
+        Scope::TopLevel => !agent.is_subagent(),
+    })
 }
 
 fn lookup(agent: &Agent, name: &str) -> Option<&'static Tool> {
@@ -137,6 +165,12 @@ fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args[key]
         .as_str()
         .with_context(|| format!("Expected a string for {key}"))
+}
+
+fn child_id(args: &Value) -> Result<Uuid> {
+    string(args, "task_id")?
+        .parse()
+        .context("Expected the task UUID from spawn_subagent")
 }
 
 fn path(agent: &Agent, args: &Value) -> Result<PathBuf> {
@@ -181,6 +215,12 @@ async fn dispatch(agent: &Agent, request: Request<'_>) -> Result<Dispatch> {
         }
         _ => bail!("async must be a boolean"),
     };
+    if let Action::Immediate(run) = tool.action {
+        if background {
+            bail!("{} always runs immediately", call.name);
+        }
+        return run(agent, &args, source).await.map(Dispatch::Output);
+    }
     if let Action::Run(run) = tool.action
         && !background
     {
@@ -195,7 +235,8 @@ async fn dispatch(agent: &Agent, request: Request<'_>) -> Result<Dispatch> {
             let args = args.into_owned();
             Box::pin(async move { run(&worker, &args, source).await })
         }
-        Action::Background(prepare) => prepare(agent, &args)?,
+        Action::Background(prepare) => prepare(&agent.background_worker(id), &args)?,
+        Action::Immediate(_) => unreachable!(),
         Action::Finish(_) => bail!("Turn control cannot run as an ordinary tool"),
     };
     Ok(Dispatch::Background {
@@ -223,6 +264,22 @@ pub fn detail(call: &Call, output: Option<&str>) -> String {
 }
 
 async fn run_one(agent: &Agent, call: Call, source: Source) -> Result<Arc<Message>> {
+    // A foreground command normally blocks the model. If Ctrl+C drops the
+    // waiter, finish the command, return the shell and record its result.
+    if !agent.is_subagent()
+        && matches!(
+            call.name.as_str(),
+            SHELL_COMMAND | terminal::start_shell::NAME
+        )
+        && call.arguments.get("async") != Some(&Value::Bool(true))
+    {
+        let owner = agent.clone();
+        return tokio::spawn(async move { run_and_record(&owner, call, source).await }).await?;
+    }
+    run_and_record(agent, call, source).await
+}
+
+async fn run_and_record(agent: &Agent, call: Call, source: Source) -> Result<Arc<Message>> {
     let detail = detail(&call, None);
     if detail.is_empty() {
         agent.activity(&call.name);
@@ -255,6 +312,7 @@ fn launch(
         id,
         participant: agent.participant.clone(),
         tool: call.name.clone(),
+        subagent: None,
         detail,
     };
     // Commit before launch. This acknowledgement is the only result for

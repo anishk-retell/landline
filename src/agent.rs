@@ -1,3 +1,6 @@
+mod subagent;
+pub use subagent::{ChildRequest, Subagent};
+
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -59,6 +62,23 @@ pub enum Event {
         name: String,
         done: oneshot::Sender<TurnEnd>,
     },
+    SpawnSubagent {
+        id: Uuid,
+        provider: providers::ProviderId,
+        invitation: Invitation,
+        response: oneshot::Sender<Result<Subagent>>,
+    },
+    ChildControl {
+        id: Uuid,
+        owner: Option<String>,
+        request: ChildRequest,
+        response: oneshot::Sender<Result<String>>,
+    },
+    ChildReport {
+        id: Uuid,
+        processed: usize,
+        output: String,
+    },
     AddParticipant {
         task_id: Option<Uuid>,
         inviter: String,
@@ -110,6 +130,7 @@ pub struct Agent {
     pub selection: providers::Selection,
     pub shells: Arc<Shells>,
     pub participant: Option<String>,
+    subagent: Option<String>,
     trigger: Option<Trigger>,
     background_slots: Arc<Semaphore>,
     task_id: Option<Uuid>,
@@ -138,15 +159,33 @@ impl Agent {
                 }
             });
         Self {
-            env: Arc::new(env),
+            role,
+            ..Self::fresh(
+                Arc::new(env),
+                selection,
+                Arc::new(Mutex::new(history)),
+                events,
+            )
+        }
+    }
+
+    fn fresh(
+        env: Arc<Environment>,
+        selection: providers::Selection,
+        history: Arc<Mutex<History>>,
+        events: UnboundedSender<Event>,
+    ) -> Self {
+        Self {
+            env,
             selection,
-            history: Arc::new(Mutex::new(history)),
+            history,
             shells: Arc::default(),
             participant: None,
+            subagent: None,
             trigger: None,
             background_slots: Arc::new(Semaphore::new(BACKGROUND_LIMIT)),
             task_id: None,
-            role,
+            role: None,
             summary: Arc::default(),
             events,
         }
@@ -156,17 +195,13 @@ impl Agent {
     // handles, model selection, role instructions and summary job.
     pub fn for_participant(&self, name: &str, selection: providers::Selection) -> Self {
         Self {
-            env: self.env.clone(),
-            selection,
             participant: Some(name.to_owned()),
-            trigger: None,
-            background_slots: Arc::new(Semaphore::new(BACKGROUND_LIMIT)),
-            task_id: None,
-            shells: Arc::default(),
-            summary: Arc::default(),
-            role: None,
-            history: self.history.clone(),
-            events: self.events.clone(),
+            ..Self::fresh(
+                self.env.clone(),
+                selection,
+                self.history.clone(),
+                self.events.clone(),
+            )
         }
     }
 
@@ -274,16 +309,12 @@ impl Agent {
         let _ = self.events.send(event);
     }
 
-    pub fn background_count(&self) -> usize {
-        BACKGROUND_LIMIT - self.background_slots.available_permits()
-    }
-
     pub fn reserve_background(&self) -> Result<OwnedSemaphorePermit> {
         self.background_slots
             .clone()
             .try_acquire_owned()
             .with_context(|| {
-                format!("Limit of {BACKGROUND_LIMIT} background tools reached. Wait for a result.")
+                format!("Limit of {BACKGROUND_LIMIT} background tasks reached. Wait for a tool to finish or stop an unused subagent.")
             })
     }
 
@@ -452,7 +483,9 @@ impl Agent {
             }
             history.snapshot(&self.participant)
         };
-        if self.participant.is_some() {
+        if let Some(name) = &self.subagent {
+            prompts::subagent(&mut system, name);
+        } else {
             let roles = roles::discover(&self.env.root).unwrap_or_default();
             prompts::invitation_options(&mut system, &providers, &roles.profiles);
         }

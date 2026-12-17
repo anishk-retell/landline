@@ -5,7 +5,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{App, Overlay, theme::*};
 use crate::{
-    controller::{Group, RunningTurn},
+    controller::{Controller, Group, RunningTurn},
     group::{Participant, mentions, recipients},
 };
 
@@ -82,7 +82,9 @@ impl App {
         };
         let count = matches.people.len();
         match key.code {
-            KeyCode::Esc => self.palette.dismissed = true,
+            KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.palette.dismissed = true
+            }
             _ if count == 0 => return false,
             KeyCode::Up => self.palette.selected = (self.palette.selected + count - 1) % count,
             KeyCode::Down => self.palette.selected = (self.palette.selected + 1) % count,
@@ -115,7 +117,7 @@ impl App {
         let people = group.roster();
         let count = people.len() + 1;
         match key.code {
-            KeyCode::Esc | KeyCode::F(3) => return,
+            KeyCode::F(3) => return,
             KeyCode::Up | KeyCode::BackTab => selected = (selected + count - 1) % count,
             KeyCode::Down | KeyCode::Tab => selected = (selected + 1) % count,
             KeyCode::Home => selected = 0,
@@ -135,7 +137,8 @@ impl App {
     }
 }
 
-pub fn roster_line(frame: &mut Frame, area: Rect, group: &Group, turns: &[RunningTurn]) {
+pub fn roster_line(frame: &mut Frame, area: Rect, group: &Group, controller: &Controller) {
+    let turns = controller.turns();
     let roster = group.roster();
     let mut people = Line::from("You".fg(IRIS));
     for (i, person) in roster.iter().enumerate() {
@@ -144,7 +147,7 @@ pub fn roster_line(frame: &mut Frame, area: Rect, group: &Group, turns: &[Runnin
             "●"
         } else if group.pending().any(|name| name == person.name) {
             "○"
-        } else if group.background_count(&person.name) > 0 {
+        } else if controller.member_background_count(&person.name) > 0 {
             "↗"
         } else {
             "·"
@@ -290,7 +293,7 @@ pub fn composer_title(
 
 fn member_row(
     group: &Group,
-    turns: &[RunningTurn],
+    controller: &Controller,
     person: &Participant,
     selected: bool,
     width: usize,
@@ -307,14 +310,18 @@ fn member_row(
             .bold(),
     ]);
     let queued = group.pending().filter(|&name| name == person.name).count();
-    if let Some(turn) = turns.iter().find(|turn| turn.is_for(&person.name)) {
+    if let Some(turn) = controller
+        .turns()
+        .iter()
+        .find(|turn| turn.is_for(&person.name))
+    {
         let action = turn.activity.split(" · ").next().unwrap_or_default();
         line.push_span(format!("   ● {action}  {}s", turn.started.elapsed().as_secs()).fg(ACCENT));
     }
     if queued > 0 {
         line.push_span(format!("   ○ {queued} queued").fg(GOLD));
     }
-    let background = group.background_count(&person.name);
+    let background = controller.member_background_count(&person.name);
     if background > 0 {
         line.push_span(format!("   ↗ {background} in background").fg(GOLD));
     }
@@ -341,7 +348,7 @@ pub fn members(
     frame: &mut Frame,
     area: Rect,
     group: &Group,
-    turns: &[RunningTurn],
+    controller: &Controller,
     selected: usize,
 ) {
     let count = group.roster().len() + 1;
@@ -383,7 +390,7 @@ pub fn members(
             let active = index == selected;
             rows.push(member_row(
                 group,
-                turns,
+                controller,
                 person,
                 active,
                 list.width as usize,
@@ -409,7 +416,7 @@ pub fn members(
         [
             Some(("Enter", action)),
             (selected > 0).then_some(("A", "add")),
-            Some(("Esc", "close")),
+            Some(("Ctrl+G", "close")),
             Some(("↑↓", "select")),
         ]
         .into_iter()
@@ -433,7 +440,7 @@ pub fn palette(frame: &mut Frame, area: Rect, app: &App) -> Option<Line<'static>
         frame.render_widget(Line::from(hint).fg(MUTED).bg(PANEL), panel);
         return Some(shortcuts(
             area.width,
-            [("Enter", "post"), ("Esc", "close"), ("F3", "members")],
+            [("Enter", "post"), ("Ctrl+G", "close"), ("F3", "members")],
         ));
     }
     let action = if matches.enter_sends {
@@ -450,7 +457,7 @@ pub fn palette(frame: &mut Frame, area: Rect, app: &App) -> Option<Line<'static>
         |i, active| {
             member_row(
                 group,
-                app.controller.turns(),
+                &app.controller,
                 matches.people[i],
                 active,
                 area.width as usize,

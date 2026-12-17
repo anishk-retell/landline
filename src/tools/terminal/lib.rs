@@ -1,7 +1,7 @@
 pub mod shell_command;
 pub mod start_shell;
 
-use std::{collections::HashMap, path::Path, process::Stdio, sync::Mutex, time::Duration};
+use std::{collections::BTreeMap, path::Path, process::Stdio, sync::Mutex, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use nix::{
@@ -16,7 +16,41 @@ use tokio::{
 use uuid::Uuid;
 
 #[derive(Default)]
-pub struct Shells(Mutex<HashMap<String, Shell>>);
+pub struct Shells(Mutex<BTreeMap<String, Option<Shell>>>);
+
+impl Shells {
+    pub fn busy(&self) -> bool {
+        self.0.lock().unwrap().values().any(Option::is_none)
+    }
+
+    pub fn activity(&self) -> Vec<(String, bool)> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, shell)| (id.clone(), shell.is_none()))
+            .collect()
+    }
+}
+
+// A command owns the process while running. Keep just its ID in the list
+// until it returns, removing the reservation on error or cancellation.
+struct Reservation<'a> {
+    shells: &'a Shells,
+    id: &'a str,
+    returned: Option<Shell>,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut shells = self.shells.0.lock().unwrap();
+        if let Some(shell) = self.returned.take() {
+            shells.insert(self.id.to_owned(), Some(shell));
+        } else {
+            shells.remove(self.id);
+        }
+    }
+}
 
 struct Output {
     code: i32,
@@ -117,15 +151,17 @@ impl Shell {
 }
 
 pub async fn capture(agent: &crate::agent::Agent, command: &str) -> Result<String> {
-    let config = &agent.env.config;
     let mut shell = Shell::spawn(&agent.env.cwd)?;
-    let response = shell
-        .execute(
-            command,
-            config.tool_output_bytes,
-            config.command_timeout_seconds,
-        )
-        .await?;
+    let limit = agent.env.config.tool_output_bytes;
+    let timeout = agent.env.config.command_timeout_seconds;
+    let command = command.to_owned();
+    // An inline skill can also be waiting on a shell when the response stops.
+    let work = async move { shell.execute(&command, limit, timeout).await };
+    let response = if agent.is_subagent() {
+        work.await?
+    } else {
+        tokio::spawn(work).await??
+    };
     ensure!(
         response.code == 0,
         "Skill command failed (exit {}): {}",

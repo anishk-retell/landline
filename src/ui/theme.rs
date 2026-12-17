@@ -151,7 +151,7 @@ pub fn completions<'a>(
             ("Enter", enter),
             ("↑↓", "select"),
             ("Tab", "complete"),
-            ("Esc", "close"),
+            ("Ctrl+G", "close"),
         ],
     );
     let counter = format!("   {}/{count}", selected + 1);

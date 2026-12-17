@@ -11,6 +11,10 @@ use super::{
 use crate::controller::CompactionMode;
 
 pub fn canvas(frame: &mut Frame) -> Rect {
+    canvas_width(frame, 124)
+}
+
+fn canvas_width(frame: &mut Frame, limit: u16) -> Rect {
     let screen = frame.area();
     // Fill the fresh frame in one pass, without resolving a style per cell.
     for cell in &mut frame.buffer_mut().content {
@@ -18,7 +22,7 @@ pub fn canvas(frame: &mut Frame) -> Rect {
     }
     let margin = if screen.width >= 72 { 3 } else { 1 };
     let area = screen.inner(Margin::new(margin, u16::from(screen.height > 20)));
-    let width = area.width.min(124);
+    let width = area.width.min(limit);
     let area = Rect::new(
         area.x + (area.width - width) / 2,
         area.y,
@@ -95,7 +99,7 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
                 frame,
                 Rect::new(area.x, rule, area.width, 1),
                 group,
-                app.controller.turns(),
+                &app.controller,
             );
             rule += 1;
         }
@@ -171,9 +175,9 @@ fn status(frame: &mut Frame, area: Rect, app: &App) {
     let turns = app.controller.turns();
     if app.send_blocked {
         let message = if app.controller.compaction() == Some(CompactionMode::Sync) {
-            Some("Wait for the summary or press Esc to cancel")
+            Some("Wait for the summary to finish")
         } else if app.controller.running() {
-            Some("Wait for this turn or press Esc to stop it")
+            Some("Wait for this turn or press Ctrl+C to stop it")
         } else {
             None
         };
@@ -204,14 +208,14 @@ fn status(frame: &mut Frame, area: Rect, app: &App) {
     }
     let background = app.controller.background_count();
     if background > 0 {
-        spans.push(format!("  ↗ {background} in background · Esc stops").fg(GOLD));
+        spans.push(format!("  ↗ {background} in background").fg(GOLD));
     }
     if app.awake.active() {
         spans.push("   ☼ Awake".fg(GOLD));
     }
     if let Some(mode) = app.controller.compaction() {
         spans.push(match mode {
-            CompactionMode::Sync => "  ◌  Summarizing · Esc cancels".fg(IRIS),
+            CompactionMode::Sync => "  ◌  Summarizing".fg(IRIS),
             CompactionMode::Async => "   ◌  Summarizing in background".fg(IRIS),
         });
     }
@@ -231,11 +235,15 @@ fn status(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    let area = canvas(frame);
+    let area = canvas_width(frame, 158);
     if area.width < 20 || area.height < 9 {
         return;
     }
     app.viewport = area;
+    if let Some(chat) = &mut app.child_chat {
+        chat.draw(frame, area, &app.controller);
+        return;
+    }
     // A focused dialog occupies the screen. Leave the draft and conversation
     // in place without laying them out behind the dialog on every keypress.
     if app.overlay.is_some() {
@@ -245,6 +253,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         return;
     }
+    let Some(area) = app.sidebar.draw(frame, area, &app.controller) else {
+        return;
+    };
+    app.viewport = area;
     let chat = app.controller.group();
     let roster = chat.map_or(&[][..], |chat| chat.roster());
     let input = app.editor.layout(app.editor_width());
@@ -321,19 +333,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(keys) = menu {
         frame.render_widget(keys, hints);
     } else {
-        footer(frame, hints, app, busy);
+        footer(frame, hints, app);
     }
-    frame.set_cursor_position((
-        compose.x + 4 + input.col as u16,
-        compose.y + 1 + (input.row - first) as u16,
-    ));
+    if !app.sidebar.focused {
+        frame.set_cursor_position((
+            compose.x + 4 + input.col as u16,
+            compose.y + 1 + (input.row - first) as u16,
+        ));
+    }
 }
 
-fn footer(frame: &mut Frame, area: Rect, app: &App, busy: bool) {
+fn footer(frame: &mut Frame, area: Rect, app: &App) {
     let group = app.controller.group().is_some();
-    let action = if busy {
+    let action = if app.controller.running() {
         (
-            "Esc",
+            "Ctrl+C",
             if group && area.width >= 28 {
                 "stop group"
             } else {
@@ -427,12 +441,19 @@ const SHORTCUTS: &[(&str, &str)] = &[
         "Toggle between the last four tool rows and full tool history",
     ),
     ("F2", "Find a skill and insert it"),
+    (
+        "F4",
+        "Toggle sidebar focus. ↑↓ select, Enter folds or expands, PgUp/PgDn scroll. Click a subagent to read its chat.",
+    ),
     ("$name / /name", "Invoke a skill with optional arguments"),
     ("/ · Tab", "Browse and complete commands"),
+    ("Esc", "Return from a read-only subagent chat"),
+    ("Ctrl+G", "Go back or close a menu"),
     (
-        "Esc / Ctrl+D",
-        "Stop turns and background tools or return to latest reply / quit",
+        "Ctrl+C",
+        "Stop the response. Shells and background tasks keep running.",
     ),
+    ("Ctrl+D", "Quit Landline"),
     (
         concat!(env!("CARGO_BIN_NAME"), " --resume[-all]"),
         "Reopen a session here or across projects",
@@ -446,7 +467,7 @@ fn modal(frame: &mut Frame, area: Rect, app: &mut App) {
             frame,
             area,
             app.controller.group().unwrap(),
-            app.controller.turns(),
+            &app.controller,
             *selected,
         ),
         Overlay::Help(offset) => {
@@ -516,7 +537,7 @@ fn help(frame: &mut Frame, area: Rect, app: &App, offset: usize) -> usize {
         keys.width,
         [
             (max_offset > 0).then_some(("↑↓", "scroll")),
-            Some(("Esc", "close")),
+            Some(("Ctrl+G", "close")),
         ]
         .into_iter()
         .flatten(),
@@ -559,7 +580,7 @@ fn skills(frame: &mut Frame, area: Rect, app: &App, search: &str, selected: usiz
             "   No matching skills"
         };
         frame.render_widget(Line::from(message).fg(MUTED), list);
-        frame.render_widget(shortcuts(keys.width, [("Esc", "close")]), keys);
+        frame.render_widget(shortcuts(keys.width, [("Ctrl+G", "close")]), keys);
         return;
     }
     let lines = entries
@@ -584,7 +605,7 @@ fn skills(frame: &mut Frame, area: Rect, app: &App, search: &str, selected: usiz
     draw_rows(frame, list, lines);
     let hint = shortcuts(
         keys.width,
-        [("Enter", "insert"), ("↑↓", "select"), ("Esc", "close")],
+        [("Enter", "insert"), ("↑↓", "select"), ("Ctrl+G", "close")],
     );
     frame.render_widget(hint, keys);
 }

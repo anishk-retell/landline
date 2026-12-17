@@ -24,7 +24,7 @@ struct RoleConfig {
 
 // Listing roles reads only their small config files. The selected role's
 // instructions are a separate snapshot, shared for the lifetime of a turn.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
     id: String,

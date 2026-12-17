@@ -213,7 +213,7 @@ impl Selector {
         use KeyCode::*;
         let models = app.controller.models();
         let accounts = app.controller.accounts();
-        if key.code == Esc {
+        if key.code == Char('g') && key.modifiers.contains(KeyModifiers::CONTROL) {
             app.overlay = match self {
                 Self::Effort(ModelDraft {
                     provider, model, ..
@@ -263,7 +263,7 @@ impl Selector {
             Self::ApiKey { provider, value } => {
                 if key.code == Enter {
                     if value.is_empty() && !accounts.connected(*provider, Auth::ApiKey) {
-                        app.status = "Enter an API key or press Esc to go back".into();
+                        app.status = "Enter an API key or press Ctrl+G to go back".into();
                     } else if value.chars().any(char::is_whitespace) {
                         app.status = "Use a single key without whitespace".into();
                     } else {

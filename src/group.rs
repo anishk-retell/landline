@@ -35,7 +35,7 @@ pub struct Invitation {
 
 // The handle is unique and immutable within the session. Store the connection
 // method but never serialize the live selection, its key, or role instructions.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Participant {
     pub name: String,
     pub provider: ProviderId,

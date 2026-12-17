@@ -8,9 +8,11 @@ use crate::{
     tools::{Action, Tool},
 };
 
+pub const NAME: &str = "start_shell";
+
 pub fn definition() -> Tool {
     Tool::new(
-        "start_shell",
+        NAME,
         "Start a persistent non-interactive POSIX shell. Optional cwd is relative to the project. Returns a shell_id for shell_command.",
         json!({
             "cwd":{"type":"string"}
@@ -25,6 +27,11 @@ pub async fn run(agent: &Agent, args: &Value) -> Result<String> {
     let mut shell = Shell::spawn(&dir)?;
     shell.execute(":", 256, 10).await?;
     let id = Uuid::new_v4().simple().to_string();
-    agent.shells.0.lock().unwrap().insert(id.clone(), shell);
+    agent
+        .shells
+        .0
+        .lock()
+        .unwrap()
+        .insert(id.clone(), Some(shell));
     Ok(json!({"shell_id":id,"cwd":dir}).to_string())
 }

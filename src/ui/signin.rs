@@ -41,7 +41,7 @@ impl App {
     ) -> Result<()> {
         self.status = match login {
             Login::Subscription { .. } => "Checking sign-in…",
-            Login::ApiKey { .. } => "Checking API key…  Esc cancels",
+            Login::ApiKey { .. } => "Checking API key…  Ctrl+C cancels",
         }
         .into();
         terminal.draw(|frame| view::draw(frame, self))?;
@@ -94,7 +94,7 @@ impl App {
             match event {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                    if key.code == KeyCode::Esc || ctrl && key.code == KeyCode::Char('c') {
+                    if ctrl && key.code == KeyCode::Char('c') {
                         return Ok(None);
                     }
                 }
